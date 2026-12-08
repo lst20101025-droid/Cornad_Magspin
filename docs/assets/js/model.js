@@ -15,11 +15,11 @@
     const p=state.p/100, end=p===1;
     $('readout').textContent=String(Math.round(state.p)).padStart(3,'0');
     slider.value=String(Math.round(state.p));slider.style.setProperty('--p',state.p+'%');
-    slider.setAttribute('aria-valuetext',Math.round(state.p)+'% 展开');
-    $('view-title').textContent=end?'分解视图':p>0?'展开中':'合拢视图';$('view-en').textContent=end?'EXPLODED HEAD':'ROTOR HEAD';
+    slider.setAttribute('aria-valuetext',Math.round(state.p)+'% exploded');
+    $('view-title').textContent=end?'Exploded view':p>0?'Partially exploded':'Assembled view';$('view-en').textContent=end?'EXPLODED HEAD':'ROTOR HEAD';
     $('assembled').setAttribute('aria-pressed',String(p===0));$('exploded').setAttribute('aria-pressed',String(end));
     $('p-head').style.opacity=1-p;$('p-head-end').style.opacity=p;
-    $('posters').setAttribute('aria-label','机头特写，展开 '+Math.round(state.p)+'%');
+    $('posters').setAttribute('aria-label','Rotor head close-up, '+Math.round(state.p)+'% exploded');
     updateGesture();
     if(model)model.apply();
   }
@@ -36,7 +36,7 @@
   slider.addEventListener('input',()=>manual(slider.value));$('assembled').onclick=()=>moveTo(0);$('exploded').onclick=()=>moveTo(100);
   $('reset').onclick=()=>{state.zoom=1;model?.homeAngle();manual(0)};
   motion.addEventListener?.('change',()=>{if(motion.matches&&transition)manual(Math.round(state.p))});
-  function updateGesture(){const s=port.dataset.renderer==='static'?'拖动滑条，对照合拢与分解视图。':'拖动旋转，滑条控制分解。';
+  function updateGesture(){const s=port.dataset.renderer==='static'?'Use the slider to compare assembly views.':'Drag to rotate. Use the slider to explode.';
     if($('gesture').textContent!==s)$('gesture').textContent=s;}
   function setMode(mode,msg){port.dataset.renderer=mode;instrument.dataset.renderer=mode;$('render-status').textContent=msg;
     const live=mode==='webgl';viewButtons.forEach(key=>$(key).disabled=!live);canvas.tabIndex=live?0:-1;
@@ -76,7 +76,7 @@
     let frame=0,dead=false;
     function render(){if(frame||dead||document.hidden)return;frame=requestAnimationFrame(()=>{frame=0;if(!dead)renderer.render(scene,camera)})}
     orbit.addEventListener('change',render);document.addEventListener('visibilitychange',()=>{if(!document.hidden)render()});
-    canvas.addEventListener('webglcontextlost',e=>{e.preventDefault();dead=true;model=null;setMode('static','静态预览 · 三维暂不可用')});
+    canvas.addEventListener('webglcontextlost',e=>{e.preventDefault();dead=true;model=null;setMode('static','Static preview · 3D unavailable')});
     const bytes=await meshBytes(),gltf=await new Promise((ok,bad)=>new T.GLTFLoader().parse(bytes,'',ok,bad));
     if(dead)return;
     scene.add(gltf.scene);gltf.scene.updateMatrixWorld(true);
@@ -116,13 +116,13 @@
     model=api;$('left').onclick=()=>api.turn(-1);$('right').onclick=()=>api.turn(1);$('near').onclick=()=>api.zoom(1.18);$('far').onclick=()=>api.zoom(1/1.18);
     canvas.onkeydown=e=>{if(e.key==='ArrowLeft')api.turn(-1);else if(e.key==='ArrowRight')api.turn(1);else if(['+','='].includes(e.key))api.zoom(1.18);else if(e.key==='-')api.zoom(1/1.18);else return;e.preventDefault()};
     if(window.ResizeObserver)new ResizeObserver(()=>model?.apply()).observe(port);else window.addEventListener('resize',()=>model?.apply());
-    apply();renderer.render(scene,camera);setMode('webgl','实时 3D · '+parts.length+' 个零件');
+    apply();renderer.render(scene,camera);setMode('webgl','Live 3D · '+parts.length+' parts');
   }
   ui();
   // Load automatically just before the Model chapter enters view. No click or second document is involved.
   let launched=false,observer;
-  function launch(){if(launched)return;launched=true;observer?.disconnect();$('render-status').textContent='正在载入机头';
-    start().catch(()=>{model=null;setMode('static','静态预览 · CAD 渲染')});}
+  function launch(){if(launched)return;launched=true;observer?.disconnect();$('render-status').textContent='Loading model…';
+    start().catch(()=>{model=null;setMode('static','Static preview · CAD render')});}
   if('IntersectionObserver' in window){
     observer=new IntersectionObserver(entries=>{if(entries.some(e=>e.isIntersecting))launch()},{rootMargin:'480px 0px'});
     observer.observe(port);stage.addEventListener('focusin',launch,{once:true});

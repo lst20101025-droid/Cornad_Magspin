@@ -1,4 +1,4 @@
-Magnus / 风旋智翼 — sources for the website design and rendering engine
+MagSpin — sources for the website design and rendering engine
 
 Auroalis by TemplateDeck — source: https://github.com/holger1411/auroalis-template
 Revision: ed6c7a960831f3abf19add4f95bc39c18839800d; MIT (auroalis-LICENSE.txt).
