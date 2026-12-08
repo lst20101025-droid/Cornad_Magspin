@@ -1,0 +1,7 @@
+.zcode/
+.zcode-site/
+.layout-work/
+delivery/
+AGENTS.md
+HANDOFF.md
+__pycache__/

@@ -1,0 +1,16 @@
+Magnus / 风旋智翼 — sources for the website design and rendering engine
+
+Auroalis by TemplateDeck — source: https://github.com/holger1411/auroalis-template
+Revision: ed6c7a960831f3abf19add4f95bc39c18839800d; MIT (auroalis-LICENSE.txt).
+Original compiled style sheet, fonts, hero shader, glass hero, editorial panels and footer layout.
+
+VOLT Arc by MiddleSugar7000 — https://github.com/MiddleSugar7000/volt-arc-landing-page-template
+Revision: bea5757f4ed07013d5afaa1bb2c6dc207eb24551; MIT (volt-LICENSE.txt).
+Full-viewport scroll-driven exploded assembly interaction adapted for an independent STEP assembly.
+No VOLT Arc product assets, geometry or marketing copy are included.
+
+three.js r180 — https://github.com/mrdoob/three.js — MIT (three-LICENSE.txt).
+Includes OrbitControls, GLTFLoader, RoomEnvironment and their supporting modules.
+See also: Inter-OFL.txt, Newsreader-OFL.txt and Tailwind-MIT.txt.
+
+All machinery geometry and product illustrations are derived from the project's supplied CAD.
