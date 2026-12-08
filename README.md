@@ -2,6 +2,8 @@
 
 康莱德比赛项目展示网站，网站源文件位于 `docs/`。
 
+**[点击直接预览网站](https://lst20101025-droid.github.io/Cornad_Magspin/)**
+
 ## 预览
 
 双击 `docs/index.html` 即可离线预览，无需安装依赖或构建。也可运行：
@@ -14,7 +16,7 @@ python -m http.server 8000 --bind 127.0.0.1 --directory docs
 
 ## 在线发布
 
-GitHub Pages 使用 `main` 分支的 `/docs` 目录。发布状态与实际网址请查看仓库 Settings → Pages。
+GitHub Pages 已启用，使用 `main` 分支的 `/docs` 目录。后续推送该目录的更新后会自动重新发布；构建状态见仓库 Settings → Pages。
 
 ## 网站内容
 
