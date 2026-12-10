@@ -7,12 +7,14 @@
   <meta name="description" content="MagSpin — Catch the breeze. Power the city. Team story and interactive rotor head model.">
   <link rel="icon" href="data:,">
   <link rel="stylesheet" href="./assets/css/auroalis.css">
-  <link rel="stylesheet" href="./assets/css/project.css?v=20261208-brand-1">
-  <link rel="stylesheet" href="./assets/css/studio.css?v=20261208-en-2">
+  <link rel="stylesheet" href="./assets/css/project.css?v=20261210-brand-1">
+  <link rel="stylesheet" href="./assets/css/studio.css?v=20261210-torque-1">
   <noscript><style>.inline-model .in-console,.inline-model #gesture,.inline-model [data-embedded-download]{display:none}</style></noscript>
   <script defer src="./assets/js/aurora.js"></script>
-  <script defer src="./assets/js/three-support.js"></script>
-  <script defer src="./assets/js/model.js?v=20261208-en-1"></script>
+  <script defer src="./assets/js/three-support.js?v=20261210-wind-1"></script>
+  <script defer src="./assets/js/airflow.js?v=20261210-wind-1"></script>
+  <script defer src="./assets/js/dynamics.js?v=20261210-torque-2"></script>
+  <script defer src="./assets/js/model.js?v=20261210-torque-1"></script>
 </head>
 <body class="home-page font-sans antialiased">
   <a class="skip" href="#story-text">Skip to our story</a>
@@ -104,6 +106,32 @@
                   <div class="in-viewport-label" aria-hidden="true"><span lang="en">MagSpin · Head assembly</span><span>↔ Drag to rotate</span></div>
                 </div>
                 <div class="in-console">
+                  <div id="wind-controls" class="in-wind" role="group" aria-label="Wind and operating controls">
+                    <div class="in-wind-header"><label for="wind-speed">Wind</label><span class="in-wind-note">Simplified dynamics with assumed differential cylinder control. Not validated against measurements.</span></div>
+                    <div class="in-wind-switch-row">
+                      <button id="wind-toggle" type="button" aria-pressed="false" disabled>Wind Off</button>
+                      <span class="in-wind-setting" id="wind-setting">Right · 50% scale</span>
+                    </div>
+                    <div class="in-wind-speed">
+                      <div class="in-wind-scale-labels" aria-hidden="true"><span>Left</span><span>Still</span><span>Right</span></div>
+                      <input id="wind-speed" type="range" min="-100" max="100" step="1" value="50" aria-label="Relative wind speed and direction" aria-describedby="wind-speed-note" disabled>
+                      <p id="wind-speed-note">Relative control scale · not measured wind speed</p>
+                    </div>
+                    <p id="wind-operation-state" class="in-wind-state" role="status" aria-live="polite">Wind is off.</p>
+                    <div id="rotor-feedback" class="in-rotor-feedback" role="group" aria-label="Rotor dynamics" aria-live="off" hidden>
+                      <div><span>Rotor response</span><output id="rotor-response">Stopped</output></div>
+                      <div><span>Rotation</span><output id="rotor-direction">Stopped</output></div>
+                      <div><span>Air torque</span><output id="rotor-torque">Balanced</output></div>
+                      <p>Rotation and torque directions are viewed from above.</p>
+                    </div>
+                    <p id="wind-safety-lock" class="in-wind-lock" role="alert" hidden>Please fully assemble the model before use.</p>
+                  </div>
+                  <div class="in-time" role="group" aria-label="Measured time-series controls">
+                    <div class="in-time-heading"><label for="wind-time">Time series</label><span class="in-time-pending">Awaiting data</span></div>
+                    <input id="wind-time" type="range" min="0" max="100" value="0" aria-label="Measured time-series position" aria-disabled="true" disabled>
+                    <div class="in-time-endpoints" aria-hidden="true"><span>Start</span><span>End</span></div>
+                    <p class="in-time-state">Awaiting measured time-series data.</p>
+                  </div>
                   <div class="in-assembly">
                     <div class="in-control-label"><span lang="en">ASSEMBLY</span><span>Explore the parts</span></div>
                     <div class="in-scrubber"><button type="button" id="assembled" aria-pressed="true">Assemble</button><input id="spread" type="range" min="0" max="100" step="1" value="0" aria-label="Assembly separation"><button type="button" id="exploded" aria-pressed="false">Explode</button></div>
@@ -129,11 +157,11 @@
       </div>
     </section>
 
-    <section id="brand" data-module="brand" class="paper-wrap" aria-labelledby="brand-title">
-      <div class="content-panel"><div class="panel-inner section-spread">
-        <div class="margin-title"><h2 id="brand-title" class="editorial-title" lang="en">Brand</h2><p class="module-cn">Brand identity</p></div>
-        <!-- Colors and voice remain empty until the team supplies approved content. -->
-        <dl class="brand-slots"><div><dt>Name</dt><dd data-slot="brand-name" class="brand-name-value">MagSpin</dd></div><div><dt>Logo</dt><dd data-slot="brand-logo" class="brand-logo"><img src="./assets/brand/magspin-logo.webp" alt="MagSpin logo" width="1254" height="1254" loading="lazy" decoding="async"></dd></div><div><dt>Colors</dt><dd data-slot="brand-colors"></dd></div><div><dt>Voice &amp; design</dt><dd data-slot="brand-voice"></dd></div></dl>
+    <section id="brand" data-module="brand" class="paper-wrap" aria-label="Brand">
+      <div class="content-panel brand-panel"><div class="panel-inner">
+        <div class="brand-lockup">
+          <img src="./assets/brand/magspin-logo.webp" alt="MagSpin logo" width="1254" height="1254" loading="lazy" decoding="async">
+        </div>
       </div></div>
     </section>
   </main>

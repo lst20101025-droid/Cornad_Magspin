@@ -11,6 +11,7 @@ No VOLT Arc product assets, geometry or marketing copy are included.
 
 three.js r180 — https://github.com/mrdoob/three.js — MIT (three-LICENSE.txt).
 Includes OrbitControls, GLTFLoader, RoomEnvironment and their supporting modules.
+The local wrapper exposes existing Three.js geometry, material and pivot constructors for procedural 3D airflow; the library implementation and MIT notice are retained.
 See also: Inter-OFL.txt, Newsreader-OFL.txt and Tailwind-MIT.txt.
 
 All machinery geometry and product illustrations are derived from the project's supplied CAD.

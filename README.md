@@ -17,10 +17,20 @@ Then open http://127.0.0.1:8000/.
 ## Website content
 
 - **Story:** The supplied English story and introductions for Brookey Wu, Henry Liu, Lucas Liang and Cindy Hu.
-- **Model:** The team's real CAD rotor head, embedded directly in the homepage. Drag to rotate, use the slider or assembly buttons to explore its parts, and use the camera buttons or keyboard to zoom. Page scrolling remains independent of the model.
-- **Brand:** The MagSpin name and supplied logo. Colors and voice fields remain empty until approved by the team.
+- **Model:** The team's real CAD rotor head, embedded directly in the homepage. Wind On/Off and a signed relative wind control drive world-space 3D airflow and simplified Magnus-force, torque and inertia dynamics. Reversing wind brakes the rotor before it can reverse. Individual cylinder witness marks make self-spin visible. Disassembly stops operation until fully reassembled; camera and page scrolling remain independent. The model assumes differential cylinder control and is not validated against measurements or suitable for net-power claims. Time-series controls await measured data.
+- **Brand:** Only the supplied MagSpin logo is shown, without a duplicate name or field labels. Colors and design content are not displayed.
 
 All website text and controls are in English. Fonts, model data, fallback renders and dependencies are stored locally; sources and licences are in `docs/licenses/`. The original CAD and simulation packages are not included.
+
+## Dynamics checks
+
+The standalone normalized dynamics module is `docs/assets/js/dynamics.js`. Run its 14 force, reversal, inertia, frame-rate and shutdown checks with:
+
+```text
+node --test tests/dynamics.test.cjs
+```
+
+The visual model omits wake interactions, cylinder-drive energy and motor reaction torque. It cannot establish measured performance or net electrical output.
 
 ## Deployment
 
