@@ -1,425 +1,209 @@
 (function () {
   'use strict';
 
-  const LOAD_TIMEOUT_MS = 120000;
-  const SEEK_TIMEOUT_MS = 30000;
-  // A media-decoder end guard, not a conversion to simulation time.
-  const END_FRAME_SECONDS = 1 / 30;
-  const PRELOAD_MARGIN = 480;
-  const CANCELLED = new Error('Simulation timeline stopped.');
-  let cancelled = false;
-  let dispose = null;
-
-  function onPageHide() {
-    cancelled = true;
-    document.removeEventListener('DOMContentLoaded', initialize);
-    window.removeEventListener('pagehide', onPageHide);
-    if (dispose) dispose();
-  }
-
-  window.addEventListener('pagehide', onPageHide);
-  if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', initialize);
-  } else {
-    initialize();
-  }
+  let initialized = false;
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', initialize);
+  else initialize();
 
   function initialize() {
     document.removeEventListener('DOMContentLoaded', initialize);
-    if (cancelled) return;
+    if (initialized) return;
+    initialized = true;
     const root = document.getElementById('simulations');
-    if (!root) {
-      window.removeEventListener('pagehide', onPageHide);
-      return;
-    }
+    if (!root) return;
     const slider = root.querySelector('#simulation-time');
     const output = root.querySelector('#simulation-time-output');
     const status = root.querySelector('#simulation-time-status');
-    if (!slider || !output || !status) {
-      root.setAttribute('aria-busy', 'false');
-      window.removeEventListener('pagehide', onPageHide);
-      return;
-    }
-
-    let entries = [];
-    let started = false;
-    let loaded = false;
-    let stopped = false;
-    let failed = false;
-    let working = false;
-    let desired = 0;
-    let committed = null;
-    let frameId = null;
-    let stopObserving = function () {};
-    const listeners = new Set();
-    const pending = new Set();
-    const percent = value => String(Math.round(value * 10) / 10) + '%';
-    const inactive = () => stopped || failed;
-
-    function listen(target, type, callback, options) {
-      target.addEventListener(type, callback, options);
-      const remove = function () {
-        target.removeEventListener(type, callback, options);
-        listeners.delete(remove);
-      };
-      listeners.add(remove);
-      return remove;
-    }
-
-    function pause(video) {
-      if (!video) return;
-      try { video.pause(); } catch (_) { /* A failed decoder must not block cleanup. */ }
-    }
-
-    function sourceError(entry, message) {
-      const error = new Error(message);
-      error.entry = entry;
-      return error;
-    }
-
-    function displayProgress(value) {
-      output.value = percent(value);
-      output.textContent = percent(value);
-      slider.setAttribute('aria-valuetext', percent(value));
-      slider.style.setProperty('--time-progress', percent(value));
-    }
-
-    function setReady(value) {
-      for (const entry of entries) {
-        if (value) {
-          entry.canvas.dataset.ready = 'true';
-          if (entry.frame) entry.frame.dataset.ready = 'true';
-        } else {
-          delete entry.canvas.dataset.ready;
-          if (entry.frame) delete entry.frame.dataset.ready;
-        }
-      }
-    }
-
-    function release() {
-      stopObserving();
-      if (frameId !== null) {
-        window.cancelAnimationFrame(frameId);
-        frameId = null;
-      }
-      for (const cancel of Array.from(pending)) cancel();
-      for (const remove of Array.from(listeners)) remove();
-      for (const entry of entries) {
-        const video = entry.video;
-        if (video) {
-          pause(video);
-          // Remove listeners before load() emits abort/emptied during release.
-          try { video.removeAttribute('src'); video.load(); } catch (_) { /* Already unavailable. */ }
-          if (video.parentNode) video.parentNode.removeChild(video);
-          entry.video = null;
-        }
-        for (const surface of [entry.front, entry.back]) {
-          if (surface) { surface.canvas.width = 0; surface.canvas.height = 0; }
-        }
-        entry.front = null;
-        entry.back = null;
-      }
-      window.removeEventListener('pagehide', onPageHide);
-    }
-
-    function fail(error) {
-      if (inactive()) return;
-      failed = true;
-      slider.disabled = true;
-      slider.value = String(committed === null ? 0 : committed);
-      displayProgress(committed === null ? 0 : committed);
-      root.setAttribute('aria-busy', 'false');
-      status.textContent = 'The synchronized simulation timeline is unavailable. All charts have stopped updating. Reload this page to try again.';
-      if (error && error.entry && error.entry.error) {
-        error.entry.error.textContent = 'This chart could not be updated. The shared timeline has stopped.';
-        error.entry.error.hidden = false;
-      }
-      release();
-    }
-
-    dispose = function () {
-      if (stopped) return;
-      stopped = true;
-      slider.disabled = true;
-      slider.value = String(committed === null ? 0 : committed);
-      displayProgress(committed === null ? 0 : committed);
-      root.setAttribute('aria-busy', 'false');
-      if (!failed) status.textContent = 'The simulation timeline is inactive. Reload this page to continue.';
-      release();
-    };
-
-    slider.min = '0';
-    slider.max = '100';
-    slider.step = '0.1';
-    slider.value = '0';
-    slider.disabled = true;
-    displayProgress(0);
-    root.setAttribute('aria-busy', 'false');
-    status.textContent = 'The simulation timeline will load when this section is nearby.';
-
-    const canvases = Array.from(root.querySelectorAll('canvas.simulation-chart'));
-    entries = canvases.map(canvas => {
+    const entries = Array.from(root.querySelectorAll('canvas.simulation-chart')).map(canvas => {
       const frame = canvas.closest('.simulation-frame');
       const card = canvas.closest('.simulation-card') || (frame && frame.parentElement);
-      const error = card ? card.querySelector('.simulation-chart-error') : null;
-      if (error) { error.hidden = true; error.textContent = ''; }
-      return { canvas, frame, error, source: canvas.dataset.videoSrc, video: null, context: null, front: null, back: null };
+      return { canvas, frame, error: card && card.querySelector('.simulation-chart-error'), baseName: canvas.getAttribute('aria-label') };
     });
-    setReady(false);
-    const sources = new Set(entries.map(entry => entry.source));
-    const sourcePattern = /^\.\/assets\/videos\/(fixed|random)\/(net-energy-comparison|motor-[123]-torque)\.mp4$/;
-    if (entries.length !== 8 || sources.size !== 8 || entries.some(entry => !sourcePattern.test(entry.source))) {
-      fail(new Error('Eight distinct local simulation videos are required.'));
-      return;
-    }
+    const colors = ['#0072bd', '#d95319', '#77ac30'];
+    const plot = { left: 115, right: 921, top: 27, bottom: 470 };
+    let data, ranges, desired = 0, failed = false;
+    root.setAttribute('aria-busy', 'false');
 
-    // Every wait has cancellation and a deadline, including an unchanged 0 -> 0 seek.
-    function waitFor(entry, events, predicate, timeout, action) {
-      return new Promise((resolve, reject) => {
-        if (inactive()) { reject(CANCELLED); return; }
-        let settled = false;
-        let timer = null;
-        const removeEvents = [];
-        const finish = function (error) {
-          if (settled) return;
-          settled = true;
-          if (timer !== null) window.clearTimeout(timer);
-          for (const remove of removeEvents) remove();
-          pending.delete(cancel);
-          if (error) reject(error); else resolve();
-        };
-        const cancel = () => finish(CANCELLED);
-        const check = function () {
-          if (settled) return;
-          if (inactive()) { finish(CANCELLED); return; }
-          try {
-            if (entry.video.error) throw sourceError(entry, 'A simulation video could not be decoded.');
-            if (predicate()) finish();
-          } catch (error) {
-            finish(error.entry ? error : sourceError(entry, 'A simulation frame could not be prepared.'));
-          }
-        };
-        pending.add(cancel);
-        for (const event of events) removeEvents.push(listen(entry.video, event, check));
-        timer = window.setTimeout(() => finish(sourceError(entry, 'A simulation frame timed out.')), timeout);
-        try {
-          if (action) action();
-          check();
-        } catch (_) {
-          finish(sourceError(entry, 'A simulation video could not be loaded or positioned.'));
+    function fail() {
+      failed = true;
+      if (slider) slider.disabled = true;
+      if (status) status.textContent = 'The simulation timeline is unavailable. Showing the original starting charts.';
+      root.setAttribute('aria-busy', 'false');
+      for (const entry of entries) {
+        delete entry.canvas.dataset.ready;
+        delete entry.canvas.dataset.time;
+        if (entry.frame) delete entry.frame.dataset.ready;
+        if (entry.error) {
+          entry.error.textContent = 'This chart could not be drawn from the simulation data. The original starting chart is shown instead.';
+          entry.error.hidden = false;
         }
-      });
-    }
-
-    function loadSource(entry) {
-      const video = entry.video;
-      return waitFor(entry, ['loadedmetadata', 'loadeddata', 'canplay', 'durationchange'], function () {
-        if (video.readyState >= 1 && (!Number.isFinite(video.duration) || video.duration <= 0)) {
-          throw sourceError(entry, 'A simulation video has no finite duration.');
-        }
-        return video.readyState >= 2 && !video.seeking && video.videoWidth > 0 && video.videoHeight > 0;
-      }, LOAD_TIMEOUT_MS, function () {
-        video.setAttribute('src', entry.source);
-        video.load();
-        pause(video);
-      });
-    }
-
-    function seekSource(entry, progress) {
-      const video = entry.video;
-      // Percent is relative video progress only. No physical simulation seconds are inferred.
-      const lastFrame = Math.max(0, video.duration - Math.min(END_FRAME_SECONDS, video.duration / 2));
-      const target = Math.min(video.duration * progress / 100, lastFrame);
-      return waitFor(entry, ['seeked', 'loadeddata', 'canplay'], function () {
-        return !video.seeking && video.readyState >= 2;
-      }, SEEK_TIMEOUT_MS, function () {
-        pause(video);
-        if (Math.abs(video.currentTime - target) > 0.000001) video.currentTime = target;
-      });
-    }
-
-    function surfaceFor(entry) {
-      const canvas = document.createElement('canvas');
-      canvas.width = entry.canvas.width;
-      canvas.height = entry.canvas.height;
-      const context = canvas.getContext('2d', { alpha: false });
-      if (!context) throw sourceError(entry, 'Canvas rendering is unavailable.');
-      return { canvas, context };
-    }
-
-    function drawBatch(progress) {
-      return new Promise((resolve, reject) => {
-        const cancel = function () {
-          pending.delete(cancel);
-          reject(CANCELLED);
-        };
-        pending.add(cancel);
-        frameId = window.requestAnimationFrame(function () {
-          frameId = null;
-          pending.delete(cancel);
-          if (inactive()) { reject(CANCELLED); return; }
-          // A newer input invalidates the entire batch, never just some charts.
-          if (committed !== null && progress !== desired) { resolve(false); return; }
-          let activeEntry = null;
-          let presenting = false;
-          try {
-            for (const entry of entries) {
-              activeEntry = entry;
-              if (entry.context.isContextLost && entry.context.isContextLost()) {
-                throw sourceError(entry, 'Canvas rendering was interrupted.');
-              }
-              if (!entry.back) entry.back = surfaceFor(entry);
-              // Decoder/draw failures affect only staging canvases, not the visible batch.
-              entry.back.context.drawImage(entry.video, 0, 0, entry.canvas.width, entry.canvas.height);
-            }
-            presenting = true;
-            for (const entry of entries) {
-              activeEntry = entry;
-              entry.context.drawImage(entry.back.canvas, 0, 0);
-            }
-            // Retain one complete batch for rollback; reuse its buffers next time.
-            // At most sixteen full-resolution staging/rollback canvases are allocated.
-            for (const entry of entries) {
-              const previous = entry.front;
-              entry.front = entry.back;
-              entry.back = previous;
-            }
-            committed = progress;
-            slider.value = String(progress);
-            displayProgress(progress);
-            setReady(true);
-            resolve(true);
-          } catch (error) {
-            if (presenting && committed !== null) {
-              let restored = true;
-              for (const entry of entries) {
-                try { entry.context.drawImage(entry.front.canvas, 0, 0); } catch (_) { restored = false; }
-              }
-              // A lost display context cannot retain pixels: restore all real start-frame fallbacks.
-              if (!restored) { setReady(false); committed = 0; }
-            }
-            reject(error.entry ? error : sourceError(activeEntry, 'A simulation frame could not be drawn.'));
-          }
-        });
-      });
-    }
-
-    async function run() {
-      if (inactive() || working || !loaded) return;
-      working = true;
-      try {
-        while (!inactive()) {
-          const progress = committed === null ? 0 : desired;
-          if (committed !== null && progress === committed) break;
-          root.setAttribute('aria-busy', 'true');
-          status.textContent = committed === null ? 'Preparing the starting frames for all eight charts...' : 'Updating all eight charts together...';
-          await Promise.all(entries.map(entry => seekSource(entry, progress)));
-          if (inactive()) return;
-          if (committed !== null && progress !== desired) continue;
-          await drawBatch(progress);
-        }
-        if (!inactive()) {
-          slider.disabled = false;
-          root.setAttribute('aria-busy', 'false');
-          status.textContent = 'All eight charts are synchronized.';
-        }
-      } catch (error) {
-        if (!inactive()) fail(error);
-      } finally {
-        working = false;
       }
     }
 
-    function scheduleWork() {
-      if (inactive() || working || !loaded || frameId !== null) return;
-      frameId = window.requestAnimationFrame(function () {
-        frameId = null;
-        if (!inactive()) run();
+    function niceRange(bounds) {
+      const low = Math.min(0, bounds.min), high = Math.max(0, bounds.max);
+      const span = high - low || 1;
+      const power = Math.pow(10, Math.floor(Math.log10(span / 6)));
+      const step = [1, 2, 2.5, 5, 10].find(value => value * power >= span / 6) * power;
+      const min = Math.floor((low - span * 0.02) / step) * step;
+      const max = Math.ceil((high + span * 0.02) / step) * step;
+      return { min, max, step, count: Math.round((max - min) / step) };
+    }
+
+    function validate() {
+      if (!data || data.version !== 1 || data.timeUnit !== 's' || !Array.isArray(data.time) || data.time.length !== 2001) throw new Error('Invalid simulation time.');
+      data.time.forEach((value, index) => {
+        if (!Number.isFinite(value) || Math.abs(value - index * 0.05) > 1e-8 || (index > 0 && value <= data.time[index - 1])) throw new Error('Invalid simulation time.');
+      });
+      const bounds = { energy: { min: Infinity, max: -Infinity }, torque: { min: Infinity, max: -Infinity } };
+      for (const name of ['fixed', 'random']) {
+        const scenario = data.scenarios && data.scenarios[name];
+        if (!scenario || !scenario.energy || !Array.isArray(scenario.torques) || scenario.torques.length !== 3) throw new Error('Missing simulation series.');
+        for (const [kind, series] of [['energy', [scenario.energy.baseline, scenario.energy.magnus]], ['torque', scenario.torques]]) {
+          for (const values of series) {
+            if (!Array.isArray(values) || values.length !== data.time.length) throw new Error('Invalid simulation series length.');
+            for (const value of values) {
+              if (!Number.isFinite(value)) throw new Error('Invalid simulation value.');
+              bounds[kind].min = Math.min(bounds[kind].min, value);
+              bounds[kind].max = Math.max(bounds[kind].max, value);
+            }
+          }
+        }
+      }
+      ranges = { energy: niceRange(bounds.energy), torque: niceRange(bounds.torque) };
+    }
+
+    function draw(entry, index) {
+      const context = entry.context, range = entry.range;
+      const x = time => plot.left + time / 100 * (plot.right - plot.left);
+      const y = value => plot.bottom - (value - range.min) / (range.max - range.min) * (plot.bottom - plot.top);
+      context.fillStyle = '#fff';
+      context.fillRect(0, 0, entry.canvas.width, entry.canvas.height);
+      context.font = '18px Arial, sans-serif';
+      context.lineWidth = 1;
+      context.strokeStyle = '#e5e7eb';
+      context.fillStyle = '#303030';
+      context.textAlign = 'center';
+      context.textBaseline = 'top';
+      for (let time = 0; time <= 100; time += 10) {
+        context.beginPath(); context.moveTo(x(time), plot.top); context.lineTo(x(time), plot.bottom); context.stroke();
+        context.fillText(String(time), x(time), plot.bottom + 10);
+      }
+      context.textAlign = 'right';
+      context.textBaseline = 'middle';
+      for (let tick = 0; tick <= range.count; tick++) {
+        const value = range.min + tick * range.step;
+        context.beginPath(); context.moveTo(plot.left, y(value)); context.lineTo(plot.right, y(value)); context.stroke();
+        const label = Math.abs(value) < range.step * 1e-8 ? '0' : String(Number(value.toPrecision(10)));
+        context.fillText(label, plot.left - 9, y(value));
+      }
+      context.strokeStyle = '#808080';
+      context.strokeRect(plot.left, plot.top, plot.right - plot.left, plot.bottom - plot.top);
+      context.font = '20px Arial, sans-serif';
+      context.textAlign = 'center';
+      context.fillText('Time (s)', (plot.left + plot.right) / 2, 514);
+      context.save();
+      context.translate(64, (plot.top + plot.bottom) / 2);
+      context.rotate(-Math.PI / 2);
+      context.fillText(entry.energy ? 'Cumulative net electrical energy (J)' : 'Motor torque (N·m)', 0, 0);
+      context.restore();
+
+      for (const line of entry.lines) {
+        context.strokeStyle = line.color;
+        context.fillStyle = line.color;
+        context.lineWidth = 2.4;
+        context.beginPath();
+        context.moveTo(x(data.time[0]), y(line.values[0]));
+        for (let sample = 1; sample <= index; sample++) context.lineTo(x(data.time[sample]), y(line.values[sample]));
+        context.stroke();
+        // The real initial torque is nonzero; a point also makes t = 0 visible.
+        context.beginPath(); context.arc(x(data.time[index]), y(line.values[index]), 3, 0, Math.PI * 2); context.fill();
+      }
+      context.fillStyle = 'rgba(255,255,255,0.95)';
+      context.fillRect(123, 32, entry.energy ? 320 : 215, entry.lines.length * 24 + 6);
+      context.font = '18px Arial, sans-serif';
+      context.textAlign = 'left';
+      context.textBaseline = 'middle';
+      entry.lines.forEach((line, position) => {
+        const top = 47 + position * 24;
+        context.strokeStyle = line.color;
+        context.beginPath(); context.moveTo(127, top); context.lineTo(154, top); context.stroke();
+        context.fillStyle = '#161616'; context.fillText(line.label, 158, top);
       });
     }
 
-    listen(slider, 'input', function () {
-      if (inactive() || committed === null) return;
-      const value = Number(slider.value);
-      if (!Number.isFinite(value)) { slider.value = String(desired); return; }
-      desired = Math.round(Math.max(0, Math.min(100, value)) * 10) / 10;
-      slider.value = String(desired);
-      slider.setAttribute('aria-valuetext', percent(desired));
-      if (working || desired !== committed) {
-        root.setAttribute('aria-busy', 'true');
-        status.textContent = 'Updating all eight charts together...';
-      }
-      scheduleWork();
-    });
-    listen(document, 'visibilitychange', function () {
-      if (document.hidden) for (const entry of entries) pause(entry.video);
-    });
-
-    function start() {
-      if (started || inactive()) return;
-      started = true;
-      stopObserving();
-      root.setAttribute('aria-busy', 'true');
-      status.textContent = 'Loading all eight simulation charts...';
+    function drawBatch() {
+      if (failed) return;
       try {
         for (const entry of entries) {
-          entry.context = entry.canvas.getContext('2d', { alpha: false });
-          if (!entry.context) throw sourceError(entry, 'Canvas rendering is unavailable.');
-          const video = document.createElement('video');
-          entry.video = video;
-          video.hidden = true;
-          video.style.display = 'none';
-          video.controls = false;
-          video.autoplay = false;
-          video.loop = false;
-          video.preload = 'auto';
-          video.muted = true;
-          video.defaultMuted = true;
-          video.playsInline = true;
-          video.disableRemotePlayback = true;
-          video.tabIndex = -1;
-          video.setAttribute('hidden', '');
-          video.setAttribute('muted', '');
-          video.setAttribute('playsinline', '');
-          video.setAttribute('disableRemotePlayback', '');
-          video.setAttribute('tabindex', '-1');
-          video.setAttribute('aria-hidden', 'true');
-          listen(video, 'error', () => fail(sourceError(entry, 'A simulation video could not be decoded.')));
-          listen(video, 'abort', () => fail(sourceError(entry, 'A simulation video load was interrupted.')));
-          listen(video, 'play', () => pause(video));
-          listen(video, 'playing', () => pause(video));
-          root.appendChild(video);
-          pause(video);
+          if (entry.context.isContextLost && entry.context.isContextLost()) throw new Error('Canvas unavailable.');
         }
-        Promise.all(entries.map(loadSource)).then(function () {
-          if (inactive()) return;
-          loaded = true;
-          scheduleWork();
-        }, function (error) {
-          if (!inactive()) fail(error);
-        });
-      } catch (error) {
-        fail(error);
-      }
+        // All displayed surfaces are painted in one synchronous batch, with no media or network waits.
+        for (const entry of entries) draw(entry, desired);
+        const time = Number(data.time[desired].toFixed(2));
+        for (const entry of entries) {
+          entry.canvas.dataset.ready = 'true';
+          entry.canvas.dataset.time = String(time);
+          entry.canvas.setAttribute('aria-label', entry.baseName + ' at ' + time + ' seconds');
+          if (entry.frame) entry.frame.dataset.ready = 'true';
+        }
+      } catch (_) { fail(); }
     }
 
-    if (typeof window.IntersectionObserver === 'function') {
-      const observer = new window.IntersectionObserver(function (observations) {
-        if (observations.some(entry => entry.target === root && entry.isIntersecting)) start();
-      }, { rootMargin: PRELOAD_MARGIN + 'px 0px', threshold: 0 });
-      stopObserving = () => observer.disconnect();
-      observer.observe(root);
-    } else {
-      const checkNearby = function () {
-        if (inactive() || started) return;
-        const rect = root.getBoundingClientRect();
-        const height = window.innerHeight || document.documentElement.clientHeight;
-        if (rect.bottom >= -PRELOAD_MARGIN && rect.top <= height + PRELOAD_MARGIN) start();
-      };
-      const removeScroll = listen(window, 'scroll', checkNearby, { passive: true });
-      const removeResize = listen(window, 'resize', checkNearby);
-      stopObserving = function () { removeScroll(); removeResize(); };
-      checkNearby();
+    function displayTime() {
+      const value = Number(slider.value);
+      desired = Number.isFinite(value) ? Math.round(Math.max(0, Math.min(100, value)) * 20) : desired;
+      const label = String(Number(data.time[desired].toFixed(2)));
+      slider.value = label;
+      output.value = label + ' s';
+      output.textContent = label + ' s';
+      slider.setAttribute('aria-valuetext', label + ' seconds');
+      slider.style.setProperty('--time-progress', label + '%');
     }
+
+    try {
+      if (!slider || !output || !status) throw new Error('Missing timeline controls.');
+      const script = root.querySelector('#simulation-data');
+      if (!script || script.type !== 'application/json') throw new Error('Missing simulation data.');
+      data = JSON.parse(script.textContent);
+      validate();
+      const seen = new Set();
+      if (entries.length !== 8) throw new Error('Eight charts are required.');
+      for (const entry of entries) {
+        const name = entry.canvas.dataset.scenario, series = entry.canvas.dataset.series;
+        const key = name + '/' + series;
+        if (!['fixed', 'random'].includes(name) || !/^(energy|motor-[123])$/.test(series) || seen.has(key)) throw new Error('Invalid chart selection.');
+        seen.add(key);
+        const scenario = data.scenarios[name];
+        entry.energy = series === 'energy';
+        const motor = entry.energy ? 0 : Number(series.slice(-1)) - 1;
+        entry.lines = entry.energy ? [
+          { values: scenario.energy.baseline, color: colors[0], label: 'Without Magnus effect' },
+          { values: scenario.energy.magnus, color: colors[1], label: 'With Magnus effect (RL)' }
+        ] : [{ values: scenario.torques[motor], color: colors[motor], label: 'Cylinder ' + (motor + 1) + ' (RL)' }];
+        entry.range = ranges[entry.energy ? 'energy' : 'torque'];
+        entry.baseName = entry.baseName || name + ' wind direction: ' + (entry.energy ? 'net energy comparison' : 'motor ' + (motor + 1) + ' torque');
+        entry.context = entry.canvas.getContext('2d', { alpha: false });
+        if (!entry.context) throw new Error('Canvas unavailable.');
+        if (entry.error) { entry.error.hidden = true; entry.error.textContent = ''; }
+      }
+      slider.min = '0'; slider.max = '100'; slider.step = '0.05';
+      slider.disabled = false;
+      displayTime();
+      drawBatch();
+      if (failed) return;
+      status.textContent = 'All eight charts are synchronized. Time is shown in seconds.';
+      slider.addEventListener('input', function () {
+        if (failed) return;
+        displayTime();
+        drawBatch();
+      });
+      // BFCache restores the same listeners; repaint any restored range value without destroying them.
+      window.addEventListener('pageshow', function () {
+        if (failed) return;
+        displayTime();
+        drawBatch();
+      });
+    } catch (_) { fail(); }
   }
 })();

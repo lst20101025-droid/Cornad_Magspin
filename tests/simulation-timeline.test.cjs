@@ -6,9 +6,12 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const source = fs.readFileSync(path.resolve(__dirname, '../docs/assets/js/simulation-timeline.js'), 'utf8');
-const names = ['net-energy-comparison', 'motor-1-torque', 'motor-2-torque', 'motor-3-torque'];
-const files = ['fixed', 'random'].flatMap(group => names.map(name => `./assets/videos/${group}/${name}.mp4`));
-const flush = async () => { for (let i = 0; i < 16; i++) await Promise.resolve(); };
+const html = fs.readFileSync(path.resolve(__dirname, '../docs/index.html'), 'utf8');
+const dataTag = html.match(/<script\b[^>]*\bid="simulation-data"[^>]*>([\s\S]*?)<\/script>/);
+assert.ok(dataTag, 'The production HTML must embed the real simulation data.');
+const rawData = dataTag[1], production = JSON.parse(rawData);
+const canvasTags = [...html.matchAll(/<canvas\b[^>]*\bclass="simulation-chart"[^>]*>/g)].map(match => match[0]);
+const attribute = (tag, name) => tag.match(new RegExp('\\b' + name + '="([^"]*)"'))?.[1];
 const close = (actual, expected) => assert.ok(Math.abs(actual - expected) < 1e-8, `${actual} differs from ${expected}`);
 
 class Events {
@@ -19,8 +22,7 @@ class Events {
   }
   removeEventListener(type, fn) { this.listeners.get(type)?.delete(fn); }
   fire(type, values = {}) {
-    const event = { type, target: this, ...values };
-    for (const fn of [...(this.listeners.get(type) || [])]) fn(event);
+    for (const fn of [...(this.listeners.get(type) || [])]) fn({ type, target: this, ...values });
   }
   get listenerCount() { return [...this.listeners.values()].reduce((sum, list) => sum + list.size, 0); }
 }
@@ -30,453 +32,285 @@ class Element extends Events {
     super();
     this.tagName = tag.toUpperCase(); this.id = id;
     this.dataset = {}; this.attributes = new Map(); this.children = [];
-    this.parentNode = null; this.parentElement = null; this.hidden = false;
+    this.parentElement = null; this.hidden = false;
     this.value = ''; this.disabled = false; this.textContent = '';
     this.style = { setProperty(key, value) { this[key] = value; } };
   }
   setAttribute(name, value) { this.attributes.set(name, String(value)); }
   getAttribute(name) { return this.attributes.get(name) ?? null; }
-  removeAttribute(name) { this.attributes.delete(name); }
-  appendChild(child) {
-    this.children.push(child); child.parentNode = this; child.parentElement = this; return child;
-  }
-  removeChild(child) {
-    const index = this.children.indexOf(child);
-    if (index >= 0) this.children.splice(index, 1);
-    child.parentNode = null; child.parentElement = null; return child;
-  }
+  appendChild(child) { this.children.push(child); child.parentElement = this; return child; }
   querySelector() { return null; }
-  closest(selector) { return this.parentElement?.matchesSelector === selector ? this.parentElement : this.parentElement?.closest(selector) || null; }
+  closest(selector) { return this.parentElement?.selector === selector ? this.parentElement : this.parentElement?.closest(selector) || null; }
 }
 
 function timeline(options = {}) {
-  const trace = { videos: [], canvases: [], contexts: [], lookups: [], rootLookups: [], playCalls: 0, draws: [], maxRAF: 0 };
-  const raf = new Map(), timers = new Map(), observers = [];
-  let nextId = 0, clock = 0;
-  const window = new Events(), document = new Events();
+  const trace = { lookups: [], rootLookups: [], parses: 0, serial: 0, painted: [] };
+  const document = new Events(), window = new Events();
   const root = new Element('section', 'simulations');
-  root.rect = { top: options.near ? 700 : 4000, bottom: options.near ? 2000 : 5200 };
-  root.getBoundingClientRect = () => root.rect;
   const slider = new Element('input', 'simulation-time');
   const output = new Element('output', 'simulation-time-output');
   const status = new Element('p', 'simulation-time-status');
-  slider.value = '77';
-  const ids = { 'simulation-time': slider, 'simulation-time-output': output, 'simulation-time-status': status };
-  root.querySelector = selector => { trace.rootLookups.push(selector); return ids[selector.slice(1)] || null; };
-  const model = { value: '50', disabled: false, state: { wind: 0.5 }, untouched: true };
-  const canvases = [], frames = [], cards = [], errors = [], fallbacks = [];
+  const script = new Element('script', 'simulation-data');
+  const data = options.mutate ? structuredClone(production) : null;
+  if (options.mutate) options.mutate(data);
+  script.type = 'application/json';
+  script.textContent = options.raw ?? (data ? JSON.stringify(data) : rawData);
+  slider.value = String(options.value ?? 0);
+  const ids = { 'simulation-time': slider, 'simulation-time-output': output, 'simulation-time-status': status, 'simulation-data': script };
+  root.querySelector = selector => { trace.rootLookups.push(selector); return options.missing === selector ? null : ids[selector.slice(1)] || null; };
+  const canvases = [], frames = [], errors = [], fallbacks = [];
 
-  class Canvas extends Element {
-    constructor(index = null) {
-      super('canvas'); this.index = index; this.width = options.width || 1920; this.height = options.height || 1080;
-      this.frame = null; this.presentations = []; this.failNextDraw = false;
-      this.context = {
-        isContextLost: () => Boolean(this.contextLost),
-        drawImage: (input, ...dimensions) => {
-          if (this.failNextDraw || (input instanceof Video && input.failDraw)) {
-            this.failNextDraw = false; throw Error('Fake draw failure');
-          }
-          if (this.width === 0 || this.height === 0) throw Error('Released surface');
-          const image = input instanceof Video ? { source: input.getAttribute('src'), time: input.currentTime } : input.frame;
-          if (!image) throw Error('No decoded frame');
-          this.frame = { ...image };
-          const record = { index: this.index, frame: this.frame, clock, dimensions };
-          trace.draws.push(record);
-          if (this.index !== null) this.presentations.push(record);
-        }
-      };
-      trace.canvases.push(this); trace.contexts.push(this.context);
-    }
-    getContext(type, settings) {
-      assert.equal(type, '2d'); assert.equal(settings.alpha, false);
-      if (options.noCanvas && this.index === 0) return null;
-      return this.context;
-    }
-  }
-
-  class Video extends Element {
-    constructor() {
-      super('video'); this.index = trace.videos.length;
-      this.paused = true; this.controls = true; this.autoplay = true;
-      this.preload = ''; this.seeking = false; this.readyState = 0;
-      this.duration = NaN; this.videoWidth = 0; this.videoHeight = 0;
-      this.position = 0; this.seekTargets = []; this.loadCalls = 0; this.pauseCalls = 0;
-      this.error = null; trace.videos.push(this);
-    }
-    get currentTime() { return this.position; }
-    set currentTime(value) {
-      this.seekTargets.push(value); this.position = value; this.seeking = true; this.readyState = 1;
-    }
-    pause() { this.paused = true; this.pauseCalls++; }
-    play() { trace.playCalls++; throw Error('The timeline must never play videos'); }
-    load() {
-      this.loadCalls++;
-      if (!this.getAttribute('src')) {
-        this.fire('abort'); this.readyState = 0; this.fire('emptied');
-      }
-    }
-    loaded(duration = options.duration || 20) {
-      this.duration = duration; this.readyState = 2;
-      this.videoWidth = 1920; this.videoHeight = 1080;
-      this.fire('loadedmetadata'); this.fire('loadeddata');
-    }
-    metadata(duration = 20) { this.duration = duration; this.readyState = 1; this.fire('loadedmetadata'); }
-    finishSeek(readyState = 2, event = 'seeked') { this.seeking = false; this.readyState = readyState; this.fire(event); }
-  }
-
-  for (let i = 0; i < (options.count ?? 8); i++) {
-    const card = new Element('figure'); card.matchesSelector = '.simulation-card';
-    const frame = new Element('div'); frame.matchesSelector = '.simulation-frame';
-    const canvas = new Canvas(i); canvas.dataset.videoSrc = files[i];
-    const fallback = new Element('img'); fallback.dataset.source = files[i]?.replace('.mp4', '-start.webp');
-    const error = new Element('p'); error.hidden = true;
+  for (const tag of canvasTags.slice(0, options.count ?? 8)) {
+    const card = new Element('figure'); card.selector = '.simulation-card';
+    const frame = new Element('div'); frame.selector = '.simulation-frame';
+    const canvas = new Element('canvas');
+    canvas.width = Number(attribute(tag, 'width')); canvas.height = Number(attribute(tag, 'height'));
+    canvas.dataset.scenario = attribute(tag, 'data-scenario'); canvas.dataset.series = attribute(tag, 'data-series');
+    canvas.setAttribute('aria-label', attribute(tag, 'aria-label'));
+    const fallback = new Element('img'), error = new Element('p'); error.hidden = true;
     card.querySelector = selector => selector === '.simulation-chart-error' ? error : null;
     root.appendChild(card); card.appendChild(frame); frame.appendChild(fallback); frame.appendChild(canvas); card.appendChild(error);
-    canvases.push(canvas); frames.push(frame); cards.push(card); errors.push(error); fallbacks.push(fallback);
+    const context = {
+      paths: [], labels: [], dots: [], boxes: [], stack: [], currentPath: [], frames: 0,
+      isContextLost: () => Boolean(canvas.contextLost),
+      fillRect(x, y, width, height) {
+        if (canvas.failDraw) throw new Error('Canvas failed.');
+        if (x === 0 && y === 0 && width === canvas.width && height === canvas.height) {
+          this.paths = []; this.labels = []; this.dots = []; this.boxes = []; this.frames++;
+          trace.painted.push({ canvas: canvases.indexOf(canvas), serial: trace.serial });
+        }
+      },
+      strokeRect(...box) { this.boxes.push(box); },
+      beginPath() { this.currentPath = []; },
+      moveTo(x, y) { this.currentPath.push([x, y]); },
+      lineTo(x, y) { this.currentPath.push([x, y]); },
+      stroke() { this.paths.push({ color: this.strokeStyle, width: this.lineWidth, points: this.currentPath.slice() }); },
+      arc(x, y, radius) { this.dots.push({ x, y, radius, color: this.fillStyle }); },
+      fill() {},
+      fillText(text, x, y) { this.labels.push({ text, x, y, font: this.font, align: this.textAlign }); },
+      save() { this.stack.push({ font: this.font, textAlign: this.textAlign, fillStyle: this.fillStyle }); },
+      restore() { Object.assign(this, this.stack.pop()); },
+      translate() {}, rotate() {}
+    };
+    canvas.context = context;
+    canvas.getContext = (type, settings) => {
+      assert.equal(type, '2d'); assert.equal(settings.alpha, false);
+      return options.noCanvas && canvases[0] === canvas ? null : context;
+    };
+    canvases.push(canvas); frames.push(frame); errors.push(error); fallbacks.push(fallback);
   }
-  if (options.duplicate) canvases[7].dataset.videoSrc = files[0];
-  if (options.invalidSource) canvases[0].dataset.videoSrc = 'https://example.invalid/video.mp4';
+  if (options.duplicate) canvases[7].dataset = { ...canvases[0].dataset };
+  if (options.invalidSeries) canvases[0].dataset.series = 'invented';
   root.querySelectorAll = selector => { assert.equal(selector, 'canvas.simulation-chart'); return canvases; };
   document.readyState = options.domLoading ? 'loading' : 'complete';
-  document.hidden = false;
-  document.documentElement = { clientHeight: 900 };
-  document.getElementById = id => { trace.lookups.push(id); assert.equal(id, 'simulations', 'The timeline must not access the 3D viewer'); return options.noRoot ? null : root; };
-  document.createElement = tag => { if (tag === 'video') return new Video(); if (tag === 'canvas') return new Canvas(); throw Error('Unexpected element: ' + tag); };
-  window.innerHeight = 900;
-  window.setTimeout = (fn, delay) => { const id = ++nextId; timers.set(id, { fn, at: clock + delay }); return id; };
-  window.clearTimeout = id => timers.delete(id);
-  window.requestAnimationFrame = fn => { const id = ++nextId; raf.set(id, fn); trace.maxRAF = Math.max(trace.maxRAF, raf.size); return id; };
-  window.cancelAnimationFrame = id => raf.delete(id);
-  if (!options.noIO) window.IntersectionObserver = class {
-    constructor(callback, config) { this.callback = callback; this.config = config; observers.push(this); }
-    observe(target) { this.target = target; }
-    disconnect() { this.disconnected = true; }
-    emit(value) { this.callback([{ target: this.target, isIntersecting: value }]); }
+  document.getElementById = id => {
+    trace.lookups.push(id); assert.equal(id, 'simulations', 'Do not access any 3D viewer DOM.');
+    return options.noRoot ? null : root;
   };
-  const sandbox = { window, document, console };
+  const forbidden = () => { throw new Error('No media, network, observers, timers, or animation waits are permitted.'); };
+  document.createElement = forbidden;
+  window.fetch = forbidden; window.IntersectionObserver = forbidden;
+  window.setTimeout = forbidden; window.requestAnimationFrame = forbidden;
+  const sandbox = { window, document, fetch: forbidden, IntersectionObserver: forbidden, console,
+    JSON: { parse(text) { trace.parses++; return JSON.parse(text); } } };
   vm.runInContext(source, vm.createContext(sandbox), { filename: 'simulation-timeline.js' });
-  const h = {
-    trace, root, slider, output, status, document, window, raf, timers, observers,
-    canvases, frames, cards, errors, fallbacks, model,
-    near() { if (observers.length) observers[0].emit(true); else { root.rect = { top: 1000, bottom: 2300 }; window.fire('scroll'); } },
-    async frame() {
-      clock += 16;
-      for (const [id, fn] of [...raf]) { raf.delete(id); fn(clock); }
-      await flush();
-    },
-    async tick(milliseconds) {
-      clock += milliseconds;
-      for (const [id, timer] of [...timers]) if (timer.at <= clock && timers.has(id)) { timers.delete(id); timer.fn(); }
-      await flush();
-    },
-    input(value) { slider.value = String(value); slider.fire('input'); },
-    async seekDone(except = -1) { for (const video of trace.videos) if (video.index !== except && video.seeking) video.finishSeek(); await flush(); },
-    async ready() {
-      this.near();
-      for (const video of trace.videos) video.loaded();
-      await flush();
-      await this.frame(); // Start the initial 0 -> 0 batch.
-      await this.frame(); // Commit all eight initial frames in one callback.
-      assert.equal(slider.disabled, false);
-      return this;
-    },
-    async move(value) { this.input(value); await this.frame(); await this.seekDone(); await this.frame(); },
-    pagehide() { window.fire('pagehide'); },
-    visibleTimes() { return canvases.map(canvas => canvas.frame?.time ?? null); },
-    assertFallbacksPresent() { for (let i = 0; i < canvases.length; i++) assert.ok(frames[i].children.includes(fallbacks[i])); }
+  return {
+    trace, root, slider, output, status, document, window, canvases, frames, errors, fallbacks,
+    input(value) { trace.serial++; slider.value = String(value); slider.fire('input'); },
+    assertFallbacks() { frames.forEach((frame, index) => assert.ok(frame.children.includes(fallbacks[index]))); }
   };
-  return h;
 }
 
-function assertReady(h, progress, duration = 20) {
-  const target = Math.min(duration * progress / 100, duration - Math.min(1 / 30, duration / 2));
-  for (let i = 0; i < 8; i++) {
-    assert.equal(h.canvases[i].frame.source, files[i]);
-    close(h.canvases[i].frame.time, target);
-    assert.equal(h.canvases[i].dataset.ready, 'true');
-    assert.equal(h.frames[i].dataset.ready, 'true');
-  }
-  assert.equal(h.output.value, progress + '%');
-  assert.equal(h.slider.style['--time-progress'], progress + '%');
+function assertReady(h, time) {
+  assert.equal(h.slider.disabled, false);
+  assert.equal(h.slider.value, String(time)); assert.equal(h.output.value, time + ' s');
+  assert.equal(h.output.textContent, time + ' s');
+  assert.equal(h.slider.getAttribute('aria-valuetext'), time + ' seconds');
+  assert.equal(h.slider.style['--time-progress'], time + '%');
   assert.equal(h.root.getAttribute('aria-busy'), 'false');
-  h.assertFallbacksPresent();
+  h.canvases.forEach((canvas, index) => {
+    assert.equal(canvas.dataset.time, String(time)); assert.equal(canvas.dataset.ready, 'true');
+    assert.equal(h.frames[index].dataset.ready, 'true');
+    assert.match(canvas.getAttribute('aria-label'), new RegExp(' at ' + time + ' seconds$'));
+    assert.equal((canvas.getAttribute('aria-label').match(/ at /g) || []).length, 1);
+    assert.equal(h.errors[index].hidden, true);
+  });
+  h.assertFallbacks();
 }
 
-function assertReleased(h) {
-  assert.equal(h.raf.size, 0, 'All animation callbacks are cancelled');
-  assert.equal(h.timers.size, 0, 'All deadline timers are cancelled');
-  assert.equal(h.slider.listenerCount, 0);
-  assert.equal(h.document.listenerCount, 0);
-  assert.equal(h.window.listenerCount, 0);
-  for (const video of h.trace.videos) {
-    assert.equal(video.paused, true); assert.equal(video.listenerCount, 0);
-    assert.equal(video.parentNode, null); assert.equal(video.getAttribute('src'), null);
-  }
-  for (const surface of h.trace.canvases.filter(canvas => canvas.index === null)) {
-    assert.equal(surface.width, 0); assert.equal(surface.height, 0);
-  }
+const curves = canvas => canvas.context.paths.filter(line => line.width === 2.4 && line.points.length !== 2 ||
+  line.width === 2.4 && line.points.length === 2 && line.points[0][0] === 115);
+
+function verifyCoordinates(canvas, index) {
+  const context = canvas.context;
+  const ticks = context.labels.filter(label => label.align === 'right').map(label => ({ value: Number(label.text), y: label.y }));
+  const low = ticks.find(tick => tick.y === 470), high = ticks.find(tick => tick.y === 27);
+  assert.ok(low && high, 'Real data must have a bounded, labelled y axis.');
+  const values = production.scenarios[canvas.dataset.scenario];
+  const lines = canvas.dataset.series === 'energy' ? [values.energy.baseline, values.energy.magnus] : [values.torques[Number(canvas.dataset.series.slice(-1)) - 1]];
+  const paths = curves(canvas);
+  assert.equal(paths.length, lines.length);
+  lines.forEach((series, line) => {
+    assert.equal(paths[line].points.length, index + 1);
+    for (let sample = 0; sample <= index; sample++) {
+      const [x, y] = paths[line].points[sample];
+      close(x, 115 + production.time[sample] / 100 * 806);
+      close(y, 470 - (series[sample] - low.value) / (high.value - low.value) * 443);
+    }
+    close(context.dots[line].x, paths[line].points[index][0]);
+    close(context.dots[line].y, paths[line].points[index][1]);
+  });
 }
 
-test('loads lazily only near the section and initializes a public percentage range', async () => {
+function assertFailed(h) {
+  assert.equal(h.slider.disabled, true); assert.equal(h.root.getAttribute('aria-busy'), 'false');
+  assert.match(h.status.textContent, /unavailable.*original starting charts/i);
+  assert.ok(h.errors.every(error => !error.hidden && /simulation data/i.test(error.textContent)));
+  assert.ok(h.frames.every(frame => frame.dataset.ready === undefined));
+  assert.ok(h.canvases.every(canvas => canvas.dataset.ready === undefined && canvas.dataset.time === undefined));
+  h.assertFallbacks();
+}
+
+test('production HTML has one enabled seconds range, eight real chart mappings and inline original samples', () => {
+  const ranges = [...html.matchAll(/<input\b[^>]*\btype="range"[^>]*>/g)].filter(match => /id="simulation-time"/.test(match[0]));
+  assert.equal(ranges.length, 1);
+  for (const [name, value] of Object.entries({ min: '0', max: '100', step: '0.05', value: '0' })) assert.equal(attribute(ranges[0][0], name), value);
+  assert.doesNotMatch(ranges[0][0], /\bdisabled\b/);
+  assert.equal(canvasTags.length, 8); assert.equal(production.version, 1); assert.equal(production.timeUnit, 's');
+  assert.equal(production.time.length, 2001); assert.equal(production.time[0], 0); assert.equal(production.time.at(-1), 100);
+  production.time.forEach((time, index) => close(time, index * 0.05));
+  for (const scenario of Object.values(production.scenarios)) {
+    assert.equal(scenario.energy.baseline[0], 0); assert.equal(scenario.energy.magnus[0], 0);
+    scenario.torques.forEach((values, index) => close(values[0], [-0.28030670346321374, 0.17008576379042445, 0.09027239766539312][index]));
+  }
+});
+
+test('initialization draws all eight original t=0 charts synchronously without any gated loading', () => {
+  const h = timeline(); assertReady(h, 0);
+  assert.equal(h.trace.parses, 1); assert.equal(h.slider.min, '0'); assert.equal(h.slider.max, '100'); assert.equal(h.slider.step, '0.05');
+  assert.equal(h.trace.painted.length, 8); assert.equal(new Set(h.trace.painted.map(record => record.serial)).size, 1);
+  h.canvases.forEach(canvas => { assert.equal(canvas.width, 960); assert.equal(canvas.height, 540); verifyCoordinates(canvas, 0); });
+  assert.doesNotMatch(source, /fetch\s*\(|createElement|IntersectionObserver|requestAnimationFrame|setTimeout|seek|\.play\s*\(/);
+});
+
+for (const time of [25, 50, 70, 100]) {
+  test(`input immediately displays all original samples up to ${time} s in a single synchronous batch`, () => {
+    const h = timeline(); h.input(time); assertReady(h, time);
+    h.canvases.forEach(canvas => verifyCoordinates(canvas, time * 20));
+    assert.deepEqual(h.trace.painted.slice(-8).map(record => record.canvas), [0, 1, 2, 3, 4, 5, 6, 7]);
+    assert.ok(h.trace.painted.slice(-8).every(record => record.serial === 1));
+    assert.equal(h.trace.parses, 1, 'The inline dataset is parsed and validated only on initialization.');
+  });
+}
+
+test('reverse drag removes all future samples, including returning to the real nonzero initial torques', () => {
   const h = timeline();
-  assert.equal(h.trace.videos.length, 0); assert.equal(h.trace.canvases.length, 8);
-  assert.equal(h.slider.min, '0'); assert.equal(h.slider.max, '100'); assert.equal(h.slider.step, '0.1');
-  assert.equal(h.slider.value, '0'); assert.equal(h.slider.disabled, true); assert.equal(h.output.value, '0%');
-  assert.equal(h.root.getAttribute('aria-busy'), 'false');
-  assert.match(h.observers[0].config.rootMargin, /480px/);
-  h.observers[0].emit(false); await flush(); assert.equal(h.trace.videos.length, 0);
-  h.near(); h.near(); assert.equal(h.trace.videos.length, 8); assert.equal(h.observers[0].disconnected, true);
-  assert.equal(h.root.getAttribute('aria-busy'), 'true');
-  for (const video of h.trace.videos) assert.equal(video.getAttribute('src'), files[video.index]);
-  h.pagehide(); await flush(); assertReleased(h);
-});
-
-test('hidden background videos are paused, never play, have no controls and no layout footprint', async () => {
-  const h = await timeline().ready();
-  await h.move(25);
-  for (const video of h.trace.videos) {
-    assert.equal(video.hidden, true); assert.equal(video.style.display, 'none');
-    assert.equal(video.controls, false); assert.equal(video.autoplay, false); assert.equal(video.loop, false);
-    assert.equal(video.preload, 'auto'); assert.equal(video.muted, true); assert.equal(video.defaultMuted, true);
-    assert.equal(video.playsInline, true); assert.equal(video.disableRemotePlayback, true);
-    assert.equal(video.tabIndex, -1); assert.equal(video.getAttribute('aria-hidden'), 'true');
-    assert.equal(video.paused, true);
-    video.paused = false; video.fire('play'); assert.equal(video.paused, true);
-    video.paused = false; video.fire('playing'); assert.equal(video.paused, true);
+  for (const time of [100, 70, 50, 25, 0]) {
+    h.input(time); assertReady(h, time); h.canvases.forEach(canvas => verifyCoordinates(canvas, time * 20));
   }
-  assert.equal(h.trace.playCalls, 0);
-  assert.doesNotMatch(source, /\.play\s*\(/);
 });
 
-test('initial zero frame waits for every source and handles 0 -> 0 without a seeked event', async () => {
-  const h = timeline(); h.near();
-  for (const video of h.trace.videos.slice(0, 7)) video.loaded();
-  await flush(); await h.frame(); assert.deepEqual(h.visibleTimes(), Array(8).fill(null));
-  assert.ok(h.frames.every(frame => frame.dataset.ready === undefined));
-  const last = h.trace.videos[7]; last.metadata(); await flush(); await h.frame();
-  assert.deepEqual(h.visibleTimes(), Array(8).fill(null));
-  last.loaded(); await flush(); await h.frame();
-  assert.deepEqual(h.visibleTimes(), Array(8).fill(null), 'Initial seek must be prepared before commit');
-  await h.frame(); assertReady(h, 0);
-  assert.ok(h.trace.videos.every(video => video.seekTargets.length === 0));
-  assert.equal(h.trace.canvases.length, 16, 'Only one staging buffer per source is needed initially');
-  assert.equal(new Set(h.canvases.map(canvas => canvas.presentations[0].clock)).size, 1);
+test('rapid inputs are latest-wins immediately even if no animation callbacks can run', () => {
+  const h = timeline();
+  for (const time of [10, 90, 20, 100, 70, 0, 50]) { h.input(time); assertReady(h, time); }
+  h.canvases.forEach(canvas => verifyCoordinates(canvas, 1000));
+  assert.equal(h.trace.parses, 1); assert.equal(h.slider.listenerCount, 1);
 });
 
-test('25%, 50%, 100%, reverse dragging and 0.1% keyboard inputs update the entire batch', async () => {
-  const h = await timeline().ready();
-  for (const progress of [25, 50, 100, 50, 25.1, 0]) {
-    await h.move(progress); assertReady(h, progress);
-    assert.equal(h.slider.disabled, false); assert.equal(h.slider.getAttribute('aria-valuetext'), progress + '%');
+test('0.05-second sample snapping and bounds keep labels and every plotted series synchronized', () => {
+  const h = timeline();
+  for (const [input, expected] of [[25.026, 25.05], [70.011, 70], [99.999, 100], [-1, 0], [101, 100]]) {
+    h.input(input); assertReady(h, expected); h.canvases.forEach(canvas => verifyCoordinates(canvas, Math.round(expected * 20)));
   }
-  for (const video of h.trace.videos) assert.ok(video.seekTargets.every(time => time < video.duration));
-  assert.equal(h.trace.canvases.length, 24, 'Eight front and eight reusable back buffers bound memory');
-  assert.equal(h.trace.maxRAF, 1);
 });
 
-test('100% uses a decoder end guard even for very short videos', async () => {
-  const h = await timeline({ duration: 0.02 }).ready();
-  await h.move(100); assertReady(h, 100, 0.02);
-  assert.ok(h.visibleTimes().every(time => time > 0 && time < 0.02));
+test('a slider moved before initialization is respected rather than forcibly reset', () => {
+  const h = timeline({ value: 70 }); assertReady(h, 70);
+  h.canvases.forEach(canvas => verifyCoordinates(canvas, 1400));
+  const loading = timeline({ domLoading: true });
+  loading.slider.value = '50'; assert.equal(loading.trace.parses, 0);
+  loading.document.fire('DOMContentLoaded'); assertReady(loading, 50);
+  loading.document.fire('DOMContentLoaded'); assert.equal(loading.trace.parses, 1); assert.equal(loading.slider.listenerCount, 1);
 });
 
-test('rapid consecutive inputs coalesce before seeking and during an active batch: latest wins', async () => {
-  const h = await timeline().ready();
-  h.input(10); h.input(25); h.input(50); assert.equal(h.raf.size, 1);
-  await h.frame();
-  for (const video of h.trace.videos) assert.deepEqual(video.seekTargets, [10]);
-  h.input(75); h.input(100); h.input(20);
-  for (const video of h.trace.videos) assert.deepEqual(video.seekTargets, [10], 'No second batch starts while a source is seeking');
-  await h.seekDone();
-  assert.deepEqual(h.visibleTimes(), Array(8).fill(0), 'Stale 50% batch must never be shown');
-  for (const video of h.trace.videos) assert.deepEqual(video.seekTargets, [10, 4]);
-  await h.seekDone(); await h.frame(); assertReady(h, 20);
-  assert.ok(h.canvases.every(canvas => canvas.presentations.length === 2));
-});
-
-test('a newer input between decode completion and drawing invalidates the whole queued commit', async () => {
-  const h = await timeline().ready();
-  h.input(25); await h.frame(); await h.seekDone(); assert.equal(h.raf.size, 1);
-  h.input(50); await h.frame();
-  assert.deepEqual(h.visibleTimes(), Array(8).fill(0));
-  for (const video of h.trace.videos) assert.deepEqual(video.seekTargets, [5, 10]);
-  await h.seekDone(); await h.frame(); assertReady(h, 50);
-  assert.ok(h.canvases.every(canvas => canvas.presentations.length === 2));
-});
-
-test('one slow source keeps all eight charts on the previous complete batch', async () => {
-  const h = await timeline().ready();
-  h.input(25); await h.frame(); await h.seekDone(7); await h.frame();
-  assert.deepEqual(h.visibleTimes(), Array(8).fill(0)); assert.equal(h.output.value, '0%');
-  assert.equal(h.slider.style['--time-progress'], '0%');
-  assert.equal(h.root.getAttribute('aria-busy'), 'true'); assert.equal(h.slider.disabled, false);
-  h.trace.videos[7].finishSeek(); await flush(); await h.frame(); assertReady(h, 25);
-  assert.equal(new Set(h.canvases.map(canvas => canvas.presentations.at(-1).clock)).size, 1);
-});
-
-test('seeked alone cannot commit without decoded data; loadeddata can finish a paused seek', async () => {
-  const h = await timeline().ready(); h.input(25); await h.frame();
-  for (const video of h.trace.videos) video.finishSeek(1);
-  await flush(); await h.frame(); assert.deepEqual(h.visibleTimes(), Array(8).fill(0));
-  for (const video of h.trace.videos) video.finishSeek(2, 'loadeddata');
-  await flush(); await h.frame(); assertReady(h, 25);
-});
-
-for (const stage of ['loading', 'seeking', 'idle']) {
-  test(`a single source error during ${stage} freezes the whole timeline and cancels all resources`, async () => {
-    const h = timeline();
-    if (stage === 'loading') h.near();
-    else { await h.ready(); await h.move(25); }
-    if (stage === 'seeking') { h.input(50); await h.frame(); await h.seekDone(3); }
-    const previous = h.visibleTimes();
-    h.trace.videos[3].error = { code: 3 }; h.trace.videos[3].fire('error'); await flush();
-    assert.equal(h.slider.disabled, true); assert.equal(h.root.getAttribute('aria-busy'), 'false');
-    assert.deepEqual(h.visibleTimes(), previous); assert.equal(h.errors[3].hidden, false);
-    assert.match(h.status.textContent, /unavailable.*stopped/i);
-    assert.equal(h.output.value, stage === 'loading' ? '0%' : '25%');
-    h.input(90); await h.frame(); assert.deepEqual(h.visibleTimes(), previous);
-    h.assertFallbacksPresent(); assertReleased(h);
-  });
-}
-
-for (const stage of ['loading', 'seeking']) {
-  test(`a ${stage} timeout disables the whole timeline rather than hanging forever`, async () => {
-    const h = timeline();
-    if (stage === 'loading') {
-      h.near(); for (const video of h.trace.videos.slice(0, 7)) video.loaded();
-    } else { await h.ready(); h.input(50); await h.frame(); await h.seekDone(7); }
-    const previous = h.visibleTimes(); await h.tick(stage === 'loading' ? 125000 : 35000);
-    assert.deepEqual(h.visibleTimes(), previous); assert.equal(h.slider.disabled, true);
-    assert.match(h.status.textContent, /unavailable/i); assert.equal(h.errors[7].hidden, false);
-    assertReleased(h);
-  });
-}
-
-test('a slow first download can finish after the old twenty-second limit', async () => {
-  const h = timeline(); h.near(); await h.tick(35000);
-  assert.doesNotMatch(h.status.textContent, /unavailable/i);
-  for (const video of h.trace.videos) video.loaded();
-  await flush(); await h.frame(); await h.frame(); assertReady(h, 0);
-});
-
-test('a slow seek can finish after the old ten-second limit', async () => {
-  const h = await timeline().ready(); h.input(50); await h.frame(); await h.tick(15000);
-  assert.doesNotMatch(h.status.textContent, /unavailable/i);
-  await h.seekDone(); await h.frame(); assertReady(h, 50);
-});
-
-test('a staging draw failure cannot expose even one chart from the failed batch', async () => {
-  const h = await timeline().ready(); await h.move(25);
-  const presentations = h.canvases.map(canvas => canvas.presentations.length);
-  h.trace.videos[6].failDraw = true; h.input(50); await h.frame(); await h.seekDone(); await h.frame();
-  assert.deepEqual(h.visibleTimes(), Array(8).fill(5));
-  assert.deepEqual(h.canvases.map(canvas => canvas.presentations.length), presentations);
-  assert.equal(h.slider.disabled, true); assert.equal(h.output.value, '25%'); assert.equal(h.errors[6].hidden, false);
-  assertReleased(h);
-});
-
-test('a visible-copy exception rolls every chart back to the last complete batch before paint', async () => {
-  const h = await timeline().ready(); await h.move(25);
-  h.canvases[4].failNextDraw = true; h.input(50); await h.frame(); await h.seekDone(); await h.frame();
-  assert.deepEqual(h.visibleTimes(), Array(8).fill(5));
-  assert.equal(h.slider.disabled, true); assert.equal(h.output.value, '25%');
-  assert.ok(h.frames.every(frame => frame.dataset.ready === 'true')); assertReleased(h);
-});
-
-test('failure before the first full draw retains all original start-frame fallbacks', async () => {
-  const h = timeline(); h.near(); for (const video of h.trace.videos) video.loaded();
-  h.trace.videos[4].failDraw = true; await flush(); await h.frame(); await h.frame();
-  assert.deepEqual(h.visibleTimes(), Array(8).fill(null));
-  assert.ok(h.frames.every(frame => frame.dataset.ready === undefined));
-  h.assertFallbacksPresent(); assert.equal(h.slider.disabled, true); assertReleased(h);
-});
-
-for (const stage of ['before DOM ready', 'before loading', 'loading', 'queued work', 'seeking', 'queued draw', 'idle']) {
-  test(`pagehide during ${stage} cancels initialization, promises, timers, observers and media`, async () => {
-    const h = timeline({ domLoading: stage === 'before DOM ready' });
-    if (stage === 'loading') h.near();
-    if (['queued work', 'seeking', 'queued draw', 'idle'].includes(stage)) await h.ready();
-    if (['queued work', 'seeking', 'queued draw'].includes(stage)) h.input(50);
-    if (['seeking', 'queued draw'].includes(stage)) await h.frame();
-    if (stage === 'queued draw') await h.seekDone();
-    const previous = h.visibleTimes(); h.pagehide(); await flush();
-    h.document.fire('DOMContentLoaded'); h.near(); h.input(90); await h.tick(50000); await h.frame();
-    assert.deepEqual(h.visibleTimes(), previous); assertReleased(h);
-    if (stage !== 'before DOM ready') {
-      assert.equal(h.slider.disabled, true); assert.equal(h.root.getAttribute('aria-busy'), 'false');
-      assert.ok(h.observers.every(observer => observer.disconnected));
+test('all energy and all torque plots retain their respective shared scales, labels and original colors', () => {
+  const h = timeline(); h.input(100);
+  const yLabels = canvas => canvas.context.labels.filter(label => label.align === 'right').map(label => label.text);
+  for (const kind of ['energy', 'torque']) {
+    const group = h.canvases.filter(canvas => (canvas.dataset.series === 'energy') === (kind === 'energy'));
+    for (const canvas of group) assert.deepEqual(yLabels(canvas), yLabels(group[0]));
+  }
+  h.canvases.forEach(canvas => {
+    const labels = canvas.context.labels.map(label => label.text);
+    assert.ok(labels.includes('Time (s)'));
+    if (canvas.dataset.series === 'energy') {
+      assert.ok(labels.includes('Without Magnus effect')); assert.ok(labels.includes('With Magnus effect (RL)'));
+      assert.ok(labels.includes('Cumulative net electrical energy (J)'));
+      assert.deepEqual(curves(canvas).map(line => line.color), ['#0072bd', '#d95319']);
+    } else {
+      assert.ok(labels.includes('Motor torque (N·m)')); assert.ok(labels.includes('Cylinder ' + canvas.dataset.series.slice(-1) + ' (RL)'));
+      assert.equal(curves(canvas)[0].color, ['#0072bd', '#d95319', '#77ac30'][Number(canvas.dataset.series.slice(-1)) - 1]);
     }
   });
-}
-
-test('without IntersectionObserver the same near-section gate uses removable scroll/resize listeners', async () => {
-  const h = timeline({ noIO: true });
-  assert.equal(h.trace.videos.length, 0); h.window.fire('resize'); assert.equal(h.trace.videos.length, 0);
-  await h.ready(); assertReady(h, 0); h.pagehide(); await flush(); assertReleased(h);
 });
 
-test('DOM readiness does not force media loading, and absent sections leave no listeners', async () => {
-  const h = timeline({ domLoading: true });
-  assert.equal(h.trace.lookups.length, 0); h.document.fire('DOMContentLoaded'); h.document.fire('DOMContentLoaded');
-  assert.equal(h.observers.length, 1); assert.equal(h.trace.videos.length, 0);
-  await h.ready(); assertReady(h, 0);
-  const absent = timeline({ noRoot: true }); assertReleased(absent);
+test('pagehide and BFCache pageshow preserve interactive charts and restore the current range value', () => {
+  const h = timeline(); h.input(70); h.window.fire('pagehide', { persisted: true });
+  h.window.fire('pageshow', { persisted: true }); assertReady(h, 70);
+  h.slider.value = '25'; h.window.fire('pageshow', { persisted: true }); assertReady(h, 25);
+  h.input(100); assertReady(h, 100); h.input(0); assertReady(h, 0);
+  assert.equal(h.trace.parses, 1); assert.equal(h.slider.listenerCount, 1);
 });
 
-for (const options of [{ count: 7 }, { duplicate: true }, { invalidSource: true }]) {
-  test('missing, duplicate or nonlocal sources fail as one group: ' + JSON.stringify(options), () => {
-    const h = timeline(options);
-    assert.equal(h.slider.disabled, true); assert.equal(h.trace.videos.length, 0);
-    assert.match(h.status.textContent, /unavailable/i); assertReleased(h);
+for (const [name, options] of [
+  ['invalid JSON', { raw: '{broken' }],
+  ['nonfinite number', { raw: rawData.replace('-0.28030670346321374', '1e999') }],
+  ['wrong version', { mutate: data => { data.version = 2; } }],
+  ['wrong time unit', { mutate: data => { data.timeUnit = '%'; } }],
+  ['nonmonotonic time', { mutate: data => { data.time[300] = data.time[299]; } }],
+  ['shifted start', { mutate: data => { data.time[0] = 0.05; } }],
+  ['missing endpoint', { mutate: data => { data.time[2000] = 99.95; } }],
+  ['wrong sample spacing', { mutate: data => { data.time[300] += 0.01; } }],
+  ['short timeline', { mutate: data => { data.time.pop(); } }],
+  ['missing scenario', { mutate: data => { delete data.scenarios.random; } }],
+  ['missing energy series', { mutate: data => { delete data.scenarios.fixed.energy.magnus; } }],
+  ['short torque series', { mutate: data => { data.scenarios.random.torques[2].pop(); } }],
+  ['null value', { mutate: data => { data.scenarios.fixed.torques[0][100] = null; } }],
+  ['numeric string', { mutate: data => { data.scenarios.random.energy.baseline[50] = '0'; } }],
+  ['missing JSON element', { missing: '#simulation-data' }],
+  ['missing chart', { count: 7 }],
+  ['duplicate chart', { duplicate: true }],
+  ['invalid series', { invalidSeries: true }],
+  ['unavailable canvas', { noCanvas: true }]
+]) {
+  test(`${name} gives one clear English fallback error instead of leaving pending work`, () => {
+    const h = timeline(options); assertFailed(h);
+    assert.equal(h.trace.painted.length, 0);
+    h.input(50); assertFailed(h);
   });
 }
 
-test('invalid duration and missing canvas support do not leave a permanently busy timeline', async () => {
-  const duration = timeline(); duration.near(); duration.trace.videos[0].metadata(Infinity); await flush();
-  assert.equal(duration.slider.disabled, true); assert.equal(duration.root.getAttribute('aria-busy'), 'false'); assertReleased(duration);
-  const canvas = timeline({ noCanvas: true }); canvas.near(); await flush();
-  assert.equal(canvas.slider.disabled, true); assert.equal(canvas.trace.videos.length, 0); assertReleased(canvas);
+test('canvas failure returns all eight frames to original real-image fallbacks and does not throw', () => {
+  for (const mode of ['contextLost', 'failDraw']) {
+    const h = timeline(); h.input(25); h.canvases[4][mode] = true;
+    assert.doesNotThrow(() => h.input(70)); assertFailed(h);
+    h.window.fire('pageshow'); assertFailed(h);
+  }
 });
 
-test('960 x 540 display and staging canvases resample real 1920 x 1080 frames without resizing media', async () => {
-  const h = await timeline({ width: 960, height: 540 }).ready();
-  await h.move(25); await h.move(50); assertReady(h, 50);
-  assert.ok(h.trace.canvases.every(canvas => canvas.width === 960 && canvas.height === 540));
-  assert.ok(h.trace.videos.every(video => video.videoWidth === 1920 && video.videoHeight === 1080));
-  for (const draw of h.trace.draws.filter(draw => draw.index === null)) assert.deepEqual(draw.dimensions, [0, 0, 960, 540]);
-  assert.equal(h.trace.canvases.length, 24);
+test('absent section is a quiet no-op and missing timeline controls report failure safely', () => {
+  const absent = timeline({ noRoot: true });
+  assert.equal(absent.trace.parses, 0); assert.equal(absent.trace.painted.length, 0);
+  assert.equal(absent.document.listenerCount, 0); assert.equal(absent.window.listenerCount, 0);
+  for (const missing of ['#simulation-time', '#simulation-time-output', '#simulation-time-status']) {
+    assert.doesNotThrow(() => timeline({ missing }));
+  }
 });
 
-test('dragging back to the last committed percentage cancels a stale batch without redrawing it', async () => {
-  const h = await timeline().ready(); await h.move(25);
-  h.input(50); await h.frame(); h.input(25); await h.seekDone(); await h.frame();
-  assertReady(h, 25); assert.ok(h.canvases.every(canvas => canvas.presentations.length === 2));
-  await h.move(50); assertReady(h, 50);
-});
-
-test('an interrupted load fails once and retains every fallback instead of removing one chart', async () => {
-  const h = timeline(); h.near(); h.trace.videos[2].fire('abort'); await flush();
-  assert.equal(h.slider.disabled, true); assert.equal(h.errors[2].hidden, false);
-  assert.deepEqual(h.visibleTimes(), Array(8).fill(null)); h.assertFallbacksPresent(); assertReleased(h);
-});
-
-test('a lost display context stops all charts before staging or partially copying a new batch', async () => {
-  const h = await timeline().ready(); await h.move(25);
-  const presentations = h.canvases.map(canvas => canvas.presentations.length);
-  h.canvases[4].contextLost = true; h.input(50); await h.frame(); await h.seekDone(); await h.frame();
-  assert.deepEqual(h.visibleTimes(), Array(8).fill(5));
-  assert.deepEqual(h.canvases.map(canvas => canvas.presentations.length), presentations);
-  assert.equal(h.slider.disabled, true); assert.equal(h.output.value, '25%'); assertReleased(h);
-});
-
-test('visibility changes only reinforce pause, and the simulation range never accesses 3D state', async () => {
-  const h = await timeline().ready();
-  const before = JSON.stringify(h.model), pauses = h.trace.videos.map(video => video.pauseCalls);
-  h.document.hidden = true; h.document.fire('visibilitychange');
-  assert.ok(h.trace.videos.every((video, index) => video.pauseCalls > pauses[index]));
-  h.document.hidden = false; h.document.fire('visibilitychange'); await h.move(50); await h.move(0);
-  assert.equal(JSON.stringify(h.model), before); assert.deepEqual(h.trace.lookups, ['simulations']);
-  assert.ok(h.trace.rootLookups.every(selector => ['#simulation-time', '#simulation-time-output', '#simulation-time-status'].includes(selector)));
-  assert.equal(h.trace.playCalls, 0);
-  assert.doesNotMatch(source, /fetch\s*\(|requestVideoFrameCallback|MagSpinDynamics|MagnusThree|wind-speed|time-series|\.play\s*\(/);
+test('the shared slider never accesses the separate 3D controller or creates controls and media', () => {
+  const h = timeline(); h.input(70); h.input(0);
+  assert.deepEqual(h.trace.lookups, ['simulations']);
+  assert.ok(h.trace.rootLookups.every(selector => ['#simulation-time', '#simulation-time-output', '#simulation-time-status', '#simulation-data'].includes(selector)));
+  assert.doesNotMatch(source, /MagSpinDynamics|MagnusThree|wind-speed|time-series|model-viewer|<video/);
+  assert.equal(h.root.children.length, 8); assert.equal(h.slider.listenerCount, 1);
 });
