@@ -345,12 +345,25 @@ for (const stage of ['loading', 'seeking']) {
     if (stage === 'loading') {
       h.near(); for (const video of h.trace.videos.slice(0, 7)) video.loaded();
     } else { await h.ready(); h.input(50); await h.frame(); await h.seekDone(7); }
-    const previous = h.visibleTimes(); await h.tick(25000);
+    const previous = h.visibleTimes(); await h.tick(stage === 'loading' ? 125000 : 35000);
     assert.deepEqual(h.visibleTimes(), previous); assert.equal(h.slider.disabled, true);
     assert.match(h.status.textContent, /unavailable/i); assert.equal(h.errors[7].hidden, false);
     assertReleased(h);
   });
 }
+
+test('a slow first download can finish after the old twenty-second limit', async () => {
+  const h = timeline(); h.near(); await h.tick(35000);
+  assert.doesNotMatch(h.status.textContent, /unavailable/i);
+  for (const video of h.trace.videos) video.loaded();
+  await flush(); await h.frame(); await h.frame(); assertReady(h, 0);
+});
+
+test('a slow seek can finish after the old ten-second limit', async () => {
+  const h = await timeline().ready(); h.input(50); await h.frame(); await h.tick(15000);
+  assert.doesNotMatch(h.status.textContent, /unavailable/i);
+  await h.seekDone(); await h.frame(); assertReady(h, 50);
+});
 
 test('a staging draw failure cannot expose even one chart from the failed batch', async () => {
   const h = await timeline().ready(); await h.move(25);

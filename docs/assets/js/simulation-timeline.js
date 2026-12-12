@@ -1,8 +1,8 @@
 (function () {
   'use strict';
 
-  const LOAD_TIMEOUT_MS = 20000;
-  const SEEK_TIMEOUT_MS = 10000;
+  const LOAD_TIMEOUT_MS = 120000;
+  const SEEK_TIMEOUT_MS = 30000;
   // A media-decoder end guard, not a conversion to simulation time.
   const END_FRAME_SECONDS = 1 / 30;
   const PRELOAD_MARGIN = 480;
