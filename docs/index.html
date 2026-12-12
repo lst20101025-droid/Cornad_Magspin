@@ -7,19 +7,20 @@
   <meta name="description" content="MagSpin — Catch the breeze. Power the city. Team story and interactive rotor head model.">
   <link rel="icon" href="data:,">
   <link rel="stylesheet" href="./assets/css/auroalis.css">
-  <link rel="stylesheet" href="./assets/css/project.css?v=20261210-brand-1">
-  <link rel="stylesheet" href="./assets/css/studio.css?v=20261210-torque-1">
-  <noscript><style>.inline-model .in-console,.inline-model #gesture,.inline-model [data-embedded-download]{display:none}</style></noscript>
+  <link rel="stylesheet" href="./assets/css/project.css?v=20261212-timeline-1">
+  <link rel="stylesheet" href="./assets/css/studio.css?v=20261212-timeline-1">
+  <noscript><style>.inline-model .in-console{display:none}</style></noscript>
   <script defer src="./assets/js/aurora.js"></script>
   <script defer src="./assets/js/three-support.js?v=20261210-wind-1"></script>
-  <script defer src="./assets/js/airflow.js?v=20261210-wind-1"></script>
+  <script defer src="./assets/js/airflow.js?v=20261211-wind-direction-1"></script>
   <script defer src="./assets/js/dynamics.js?v=20261210-torque-2"></script>
-  <script defer src="./assets/js/model.js?v=20261210-torque-1"></script>
+  <script defer src="./assets/js/model.js?v=20261212-videos-1"></script>
+  <script defer src="./assets/js/simulation-timeline.js?v=20261212-timeline-1"></script>
 </head>
 <body class="home-page font-sans antialiased">
   <a class="skip" href="#story-text">Skip to our story</a>
   <main id="top">
-    <section id="story" data-module="story" aria-labelledby="story-title">
+    <section aria-labelledby="hero-title">
       <div class="home-hero relative w-full overflow-hidden text-white">
         <canvas id="hero-canvas" class="absolute inset-0 block h-full w-full" aria-hidden="true"></canvas>
         <div class="hero-glass-panel" aria-hidden="true"></div>
@@ -27,12 +28,12 @@
           <header class="topbar">
             <a class="wordmark" href="#top" aria-label="MagSpin home" lang="en">MagSpin</a>
             <nav class="toplinks" aria-label="Main navigation">
-              <a href="#story" lang="en">Story</a><a href="#model" lang="en">Model</a><a href="#brand" lang="en">Brand</a>
+              <a href="#model" lang="en">Model</a><a href="#story" lang="en">Story</a><a href="#brand" lang="en">Brand</a>
             </nav>
           </header>
           <div class="hero-words mt-auto grid grid-cols-1 md:grid-cols-[2fr_1fr]">
             <div>
-              <h1 id="story-title" lang="en">Catch the breeze.<br><em>Power the city.</em></h1>
+              <h1 id="hero-title" lang="en">Catch the breeze.<br><em>Power the city.</em></h1>
             </div>
             <div class="hero-aside"><p>Magnus-effect wind turbine</p>
               <a class="hero-cta" href="#story-text">Read our story</a>
@@ -40,8 +41,163 @@
           </div>
         </div>
       </div>
+    </section>
+
+    <section id="model" data-module="model" class="paper-wrap inline-model" aria-label="Rotor head 3D model">
+      <div class="content-panel model-panel">
+        <div id="track" class="in-track">
+          <div id="stage" class="in-stage">
+            <div class="panel-inner in-layout">
+              <div class="in-instrument" role="group" aria-label="Rotor head 3D preview">
+                <div class="in-header">
+                  <div class="in-caption"><span id="view-en" lang="en">ROTOR HEAD</span><span id="view-title">Assembled view</span></div>
+                  <div class="in-live"><i aria-hidden="true"></i><span class="in-status" id="render-status" aria-live="polite">Model preview</span></div>
+                </div>
+                <div id="viewport" class="in-viewport" data-renderer="poster">
+                  <div class="in-light-field" aria-hidden="true"></div>
+                  <div class="in-floor" aria-hidden="true"></div>
+                  <div id="posters" class="in-posters" role="img" aria-label="Rotor head close-up: three teal cylinders surrounding the central blades">
+                    <img id="p-head" src="./assets/plates/rotor-detail.webp?v=20261211-studio-1" alt="" width="1280" height="1280" loading="lazy">
+                  </div>
+                  <canvas id="model-canvas" aria-label="Interactive 3D rotor head. Drag to rotate, use the left and right arrow keys to turn, and plus or minus to zoom." tabindex="-1"></canvas>
+                  <div class="in-viewport-label" aria-hidden="true"><span lang="en">MagSpin · Head assembly</span><span>↔ Drag to rotate</span></div>
+                </div>
+                <div class="in-console">
+                  <div id="wind-controls" class="in-wind" role="group" aria-label="Wind and operating controls">
+                    <div class="in-wind-header"><label for="wind-speed">Wind</label><span class="in-wind-note">Simplified dynamics with assumed differential cylinder control. Not validated against measurements.</span></div>
+                    <div class="in-wind-switch-row">
+                      <button id="wind-toggle" type="button" aria-pressed="false" disabled>Wind Off</button>
+                      <span class="in-wind-setting" id="wind-setting">Right · 50% scale</span>
+                    </div>
+                    <div class="in-wind-speed">
+                      <div class="in-wind-scale-labels" aria-hidden="true"><span>Left</span><span>Still</span><span>Right</span></div>
+                      <input id="wind-speed" type="range" min="-100" max="100" step="1" value="50" aria-label="Relative wind speed and direction" aria-describedby="wind-speed-note" disabled>
+                      <p id="wind-speed-note">Relative control scale · not measured wind speed</p>
+                    </div>
+                    <p id="wind-operation-state" class="in-wind-state" role="status" aria-live="polite">Wind is off.</p>
+                    <div id="rotor-feedback" class="in-rotor-feedback" role="group" aria-label="Rotor dynamics" aria-live="off" hidden>
+                      <div><span>Rotor response</span><output id="rotor-response">Stopped</output></div>
+                      <div><span>Rotation</span><output id="rotor-direction">Stopped</output></div>
+                      <div><span>Air torque</span><output id="rotor-torque">Balanced</output></div>
+                      <p>Rotation and torque directions are viewed from above.</p>
+                    </div>
+                  </div>
+                  <div class="in-toolbar">
+                    <span class="in-control-note">Drag to rotate</span>
+                    <div class="in-camera" role="group" aria-label="Model camera">
+                      <button id="left" type="button" aria-label="Rotate left" title="Rotate left" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5 4 9l4 4M4 9h9a6 6 0 0 1 0 12"/></svg></button>
+                      <button id="right" type="button" aria-label="Rotate right" title="Rotate right" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m16 5 4 4-4 4m4-4h-9a6 6 0 0 0 0 12"/></svg></button>
+                      <span class="in-tool-divider" aria-hidden="true"></span>
+                      <button id="far" type="button" aria-label="Zoom out" title="Zoom out" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14"/></svg></button>
+                      <button id="near" type="button" aria-label="Zoom in" title="Zoom in" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M12 5v14"/></svg></button>
+                    </div>
+                    <button type="button" id="reset"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 10a8 8 0 1 1 1 7M4 4v6h6"/></svg><span>Reset</span></button>
+                  </div>
+                </div>
+                <noscript><p>A static rotor head preview is shown. Enable JavaScript to rotate the model and control the wind.</p></noscript>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="simulations" class="paper-wrap" aria-label="Synchronized simulation charts" aria-busy="false">
+      <div class="content-panel simulation-panel"><div class="panel-inner">
+        <p class="simulation-note">Simulation outputs supplied by the team, not measured performance.</p>
+        <div class="simulation-row" role="group" aria-labelledby="fixed-wind-title">
+          <h2 id="fixed-wind-title">Fixed wind direction</h2>
+          <div class="simulation-grid">
+            <figure class="simulation-card">
+              <div class="simulation-frame">
+                <img class="simulation-start-frame" src="./assets/videos/fixed/net-energy-comparison-start.webp" alt="" width="960" height="540" loading="lazy" decoding="async">
+                <canvas class="simulation-chart" data-video-src="./assets/videos/fixed/net-energy-comparison.mp4" width="960" height="540" role="img" aria-label="Fixed wind direction: net energy comparison" aria-describedby="fixed-energy-caption">Time-synchronized simulation chart.</canvas>
+              </div>
+              <p class="simulation-chart-error" role="status" hidden></p>
+              <figcaption id="fixed-energy-caption">03 · Net energy comparison</figcaption>
+            </figure>
+            <figure class="simulation-card">
+              <div class="simulation-frame">
+                <img class="simulation-start-frame" src="./assets/videos/fixed/motor-1-torque-start.webp" alt="" width="960" height="540" loading="lazy" decoding="async">
+                <canvas class="simulation-chart" data-video-src="./assets/videos/fixed/motor-1-torque.mp4" width="960" height="540" role="img" aria-label="Fixed wind direction: Motor 1 torque over time" aria-describedby="fixed-motor-1-caption">Time-synchronized simulation chart.</canvas>
+              </div>
+              <p class="simulation-chart-error" role="status" hidden></p>
+              <figcaption id="fixed-motor-1-caption">Motor 1 · Torque over time</figcaption>
+            </figure>
+            <figure class="simulation-card">
+              <div class="simulation-frame">
+                <img class="simulation-start-frame" src="./assets/videos/fixed/motor-2-torque-start.webp" alt="" width="960" height="540" loading="lazy" decoding="async">
+                <canvas class="simulation-chart" data-video-src="./assets/videos/fixed/motor-2-torque.mp4" width="960" height="540" role="img" aria-label="Fixed wind direction: Motor 2 torque over time" aria-describedby="fixed-motor-2-caption">Time-synchronized simulation chart.</canvas>
+              </div>
+              <p class="simulation-chart-error" role="status" hidden></p>
+              <figcaption id="fixed-motor-2-caption">Motor 2 · Torque over time</figcaption>
+            </figure>
+            <figure class="simulation-card">
+              <div class="simulation-frame">
+                <img class="simulation-start-frame" src="./assets/videos/fixed/motor-3-torque-start.webp" alt="" width="960" height="540" loading="lazy" decoding="async">
+                <canvas class="simulation-chart" data-video-src="./assets/videos/fixed/motor-3-torque.mp4" width="960" height="540" role="img" aria-label="Fixed wind direction: Motor 3 torque over time" aria-describedby="fixed-motor-3-caption">Time-synchronized simulation chart.</canvas>
+              </div>
+              <p class="simulation-chart-error" role="status" hidden></p>
+              <figcaption id="fixed-motor-3-caption">Motor 3 · Torque over time</figcaption>
+            </figure>
+          </div>
+        </div>
+        <div class="simulation-row" role="group" aria-labelledby="random-wind-title">
+          <h2 id="random-wind-title">Random wind direction</h2>
+          <div class="simulation-grid">
+            <figure class="simulation-card">
+              <div class="simulation-frame">
+                <img class="simulation-start-frame" src="./assets/videos/random/net-energy-comparison-start.webp" alt="" width="960" height="540" loading="lazy" decoding="async">
+                <canvas class="simulation-chart" data-video-src="./assets/videos/random/net-energy-comparison.mp4" width="960" height="540" role="img" aria-label="Random wind direction: net energy comparison" aria-describedby="random-energy-caption">Time-synchronized simulation chart.</canvas>
+              </div>
+              <p class="simulation-chart-error" role="status" hidden></p>
+              <figcaption id="random-energy-caption">03 · Net energy comparison</figcaption>
+            </figure>
+            <figure class="simulation-card">
+              <div class="simulation-frame">
+                <img class="simulation-start-frame" src="./assets/videos/random/motor-1-torque-start.webp" alt="" width="960" height="540" loading="lazy" decoding="async">
+                <canvas class="simulation-chart" data-video-src="./assets/videos/random/motor-1-torque.mp4" width="960" height="540" role="img" aria-label="Random wind direction: Motor 1 torque over time" aria-describedby="random-motor-1-caption">Time-synchronized simulation chart.</canvas>
+              </div>
+              <p class="simulation-chart-error" role="status" hidden></p>
+              <figcaption id="random-motor-1-caption">Motor 1 · Torque over time</figcaption>
+            </figure>
+            <figure class="simulation-card">
+              <div class="simulation-frame">
+                <img class="simulation-start-frame" src="./assets/videos/random/motor-2-torque-start.webp" alt="" width="960" height="540" loading="lazy" decoding="async">
+                <canvas class="simulation-chart" data-video-src="./assets/videos/random/motor-2-torque.mp4" width="960" height="540" role="img" aria-label="Random wind direction: Motor 2 torque over time" aria-describedby="random-motor-2-caption">Time-synchronized simulation chart.</canvas>
+              </div>
+              <p class="simulation-chart-error" role="status" hidden></p>
+              <figcaption id="random-motor-2-caption">Motor 2 · Torque over time</figcaption>
+            </figure>
+            <figure class="simulation-card">
+              <div class="simulation-frame">
+                <img class="simulation-start-frame" src="./assets/videos/random/motor-3-torque-start.webp" alt="" width="960" height="540" loading="lazy" decoding="async">
+                <canvas class="simulation-chart" data-video-src="./assets/videos/random/motor-3-torque.mp4" width="960" height="540" role="img" aria-label="Random wind direction: Motor 3 torque over time" aria-describedby="random-motor-3-caption">Time-synchronized simulation chart.</canvas>
+              </div>
+              <p class="simulation-chart-error" role="status" hidden></p>
+              <figcaption id="random-motor-3-caption">Motor 3 · Torque over time</figcaption>
+            </figure>
+          </div>
+        </div>
+        <div class="simulation-timeline" role="group" aria-label="Shared simulation timeline">
+          <div class="simulation-time-heading"><label for="simulation-time">Time</label><output id="simulation-time-output" for="simulation-time">0%</output></div>
+          <input id="simulation-time" type="range" min="0" max="100" step="0.1" value="0" aria-label="Shared simulation time" aria-valuetext="0%" aria-describedby="simulation-time-note simulation-time-status" disabled>
+          <div class="simulation-time-endpoints" aria-hidden="true"><span>Start</span><span>End</span></div>
+          <p id="simulation-time-note">Drag to view all eight charts at the same progress.</p>
+          <p id="simulation-time-status" role="status" aria-live="polite">Charts show the start. Loading synchronized data…</p>
+          <noscript><p>Enable JavaScript to move through the simulation. The start frames remain visible.</p></noscript>
+        </div>
+      </div></div>
+    </section>
+
+    <section id="story" data-module="story" aria-labelledby="story-title">
       <div id="story-text" class="paper-wrap"><div class="content-panel"><div class="panel-inner story-spread">
-        <div class="margin-title"><h2 class="editorial-title" lang="en">Story</h2><p class="module-cn">Our story</p></div>
+        <div class="margin-title story-heading">
+          <div id="brand" class="brand-lockup" role="region" aria-label="Brand">
+            <img src="./assets/brand/magspin-logo.webp" alt="MagSpin logo" width="1254" height="1254" loading="lazy" decoding="async">
+          </div>
+          <h2 id="story-title" class="editorial-title" lang="en">Story</h2>
+        </div>
         <article class="story-copy" lang="en" aria-label="MagSpin team story">
           <p>MagSpin began with a simple observation: cities do not lack wind; they lack wind that ordinary turbines can use, and space they can occupy.</p>
           <p>So we built a compact vertical-axis turbine with spinning Magnus cylinders that create lift in weak, turbulent wind, turning overlooked airflow between buildings into measurable local power without tall towers or large sites.</p>
@@ -73,94 +229,6 @@
             </article>
           </div>
           <blockquote class="team-quote" lang="en"><p>“One person can move fast. A complete team goes far.”</p></blockquote>
-        </div>
-      </div></div>
-    </section>
-
-    <section id="model" data-module="model" class="paper-wrap inline-model" aria-labelledby="model-title">
-      <div class="content-panel model-panel">
-        <div id="track" class="in-track">
-          <div id="stage" class="in-stage">
-            <div class="panel-inner in-layout">
-              <div class="in-copy">
-                <div class="in-chapter"><h2 id="model-title" class="editorial-title" lang="en">Model</h2><p class="module-cn">Product model</p></div>
-                <div class="in-intro">
-                  <p class="in-kicker" lang="en">Explore the structure</p>
-                  <h3>Rotor head</h3><p id="gesture">Drag to rotate. Use the slider to explode.</p>
-                  <a href="./assets/model/magspin-head.glb" download="magspin-head.glb" id="download-model"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-4-4 4 4 4-4M5 16v4h14v-4"/></svg><span>Download model</span><small lang="en">GLB</small></a>
-                </div>
-              </div>
-              <div class="in-instrument" role="group" aria-label="Rotor head 3D preview">
-                <div class="in-header">
-                  <div class="in-caption"><span id="view-en" lang="en">ROTOR HEAD</span><span id="view-title">Assembled view</span></div>
-                  <div class="in-live"><i aria-hidden="true"></i><span class="in-status" id="render-status" aria-live="polite">Model preview</span></div>
-                </div>
-                <div id="viewport" class="in-viewport" data-renderer="poster">
-                  <div class="in-light-field" aria-hidden="true"></div>
-                  <div class="in-floor" aria-hidden="true"></div>
-                  <div id="posters" class="in-posters" role="img" aria-label="Rotor head close-up: three teal cylinders surrounding the central blades">
-                    <img id="p-head" src="./assets/plates/rotor-detail.webp" alt="" width="1280" height="1280" loading="lazy">
-                    <img id="p-head-end" src="./assets/plates/rotor-exploded.webp" alt="" width="1280" height="1280" loading="lazy" style="opacity:0">
-                  </div>
-                  <canvas id="model-canvas" aria-label="Interactive 3D rotor head. Drag to rotate, use the left and right arrow keys to turn, and plus or minus to zoom." aria-describedby="gesture" tabindex="-1"></canvas>
-                  <div class="in-viewport-label" aria-hidden="true"><span lang="en">MagSpin · Head assembly</span><span>↔ Drag to rotate</span></div>
-                </div>
-                <div class="in-console">
-                  <div id="wind-controls" class="in-wind" role="group" aria-label="Wind and operating controls">
-                    <div class="in-wind-header"><label for="wind-speed">Wind</label><span class="in-wind-note">Simplified dynamics with assumed differential cylinder control. Not validated against measurements.</span></div>
-                    <div class="in-wind-switch-row">
-                      <button id="wind-toggle" type="button" aria-pressed="false" disabled>Wind Off</button>
-                      <span class="in-wind-setting" id="wind-setting">Right · 50% scale</span>
-                    </div>
-                    <div class="in-wind-speed">
-                      <div class="in-wind-scale-labels" aria-hidden="true"><span>Left</span><span>Still</span><span>Right</span></div>
-                      <input id="wind-speed" type="range" min="-100" max="100" step="1" value="50" aria-label="Relative wind speed and direction" aria-describedby="wind-speed-note" disabled>
-                      <p id="wind-speed-note">Relative control scale · not measured wind speed</p>
-                    </div>
-                    <p id="wind-operation-state" class="in-wind-state" role="status" aria-live="polite">Wind is off.</p>
-                    <div id="rotor-feedback" class="in-rotor-feedback" role="group" aria-label="Rotor dynamics" aria-live="off" hidden>
-                      <div><span>Rotor response</span><output id="rotor-response">Stopped</output></div>
-                      <div><span>Rotation</span><output id="rotor-direction">Stopped</output></div>
-                      <div><span>Air torque</span><output id="rotor-torque">Balanced</output></div>
-                      <p>Rotation and torque directions are viewed from above.</p>
-                    </div>
-                    <p id="wind-safety-lock" class="in-wind-lock" role="alert" hidden>Please fully assemble the model before use.</p>
-                  </div>
-                  <div class="in-time" role="group" aria-label="Measured time-series controls">
-                    <div class="in-time-heading"><label for="wind-time">Time series</label><span class="in-time-pending">Awaiting data</span></div>
-                    <input id="wind-time" type="range" min="0" max="100" value="0" aria-label="Measured time-series position" aria-disabled="true" disabled>
-                    <div class="in-time-endpoints" aria-hidden="true"><span>Start</span><span>End</span></div>
-                    <p class="in-time-state">Awaiting measured time-series data.</p>
-                  </div>
-                  <div class="in-assembly">
-                    <div class="in-control-label"><span lang="en">ASSEMBLY</span><span>Explore the parts</span></div>
-                    <div class="in-scrubber"><button type="button" id="assembled" aria-pressed="true">Assemble</button><input id="spread" type="range" min="0" max="100" step="1" value="0" aria-label="Assembly separation"><button type="button" id="exploded" aria-pressed="false">Explode</button></div>
-                    <div class="in-readout"><output id="readout" for="spread" aria-live="off">000</output><span>%<small>exploded</small></span></div>
-                  </div>
-                  <div class="in-toolbar">
-                    <span class="in-control-note">Slide to explore</span>
-                    <div class="in-camera" role="group" aria-label="Model camera">
-                      <button id="left" type="button" aria-label="Rotate left" title="Rotate left" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5 4 9l4 4M4 9h9a6 6 0 0 1 0 12"/></svg></button>
-                      <button id="right" type="button" aria-label="Rotate right" title="Rotate right" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m16 5 4 4-4 4m4-4h-9a6 6 0 0 0 0 12"/></svg></button>
-                      <span class="in-tool-divider" aria-hidden="true"></span>
-                      <button id="far" type="button" aria-label="Zoom out" title="Zoom out" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14"/></svg></button>
-                      <button id="near" type="button" aria-label="Zoom in" title="Zoom in" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M12 5v14"/></svg></button>
-                    </div>
-                    <button type="button" id="reset"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 10a8 8 0 1 1 1 7M4 4v6h6"/></svg><span>Reset</span></button>
-                  </div>
-                </div>
-                <noscript><p>A static rotor head preview is shown. Enable JavaScript to rotate and explore the assembly.</p></noscript>
-              </div>
-            </div>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <section id="brand" data-module="brand" class="paper-wrap" aria-label="Brand">
-      <div class="content-panel brand-panel"><div class="panel-inner">
-        <div class="brand-lockup">
-          <img src="./assets/brand/magspin-logo.webp" alt="MagSpin logo" width="1254" height="1254" loading="lazy" decoding="async">
         </div>
       </div></div>
     </section>

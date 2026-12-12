@@ -7,10 +7,6 @@
   <script>
     // Preserve old bookmarks; there is now just one viewer, in the main page.
     const target = new URL(document.getElementById('inline-model').href);
-    const spread = new URLSearchParams(location.search).get('spread');
-    if (spread !== null && spread.trim() !== '' && Number.isFinite(Number(spread))) {
-      target.searchParams.set('spread', String(Math.max(0, Math.min(100, Number(spread)))));
-    }
     location.replace(target.href);
   </script>
 </body></html>

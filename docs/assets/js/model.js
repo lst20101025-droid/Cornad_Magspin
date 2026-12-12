@@ -2,41 +2,44 @@
 (() => {
   'use strict';
   const $=id=>document.getElementById(id),clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
-  const smooth=x=>x*x*(3-2*x);
-  const canvas=$('model-canvas'),port=$('viewport'),stage=$('stage'),slider=$('spread');
-  if(!canvas||!port||!stage||!slider)return;
-  const instrument=port.closest('.in-instrument'),motion=matchMedia('(prefers-reduced-motion: reduce)');
-  const query=new URLSearchParams(location.search),value=Number(query.get('spread'));
-  const state={p:query.has('spread')&&Number.isFinite(value)?clamp(value,0,100):0,zoom:1,wind:false,speed:50};
+  const canvas=$('model-canvas'),port=$('viewport'),stage=$('stage');
+  if(!canvas||!port||!stage)return;
+  const instrument=port.closest('.in-instrument')||port,motion=matchMedia('(prefers-reduced-motion: reduce)');
+  const state={zoom:1,wind:false,speed:50};
   const windToggle=$('wind-toggle'),windSpeed=$('wind-speed'),windSetting=$('wind-setting');
-  const operationStatus=$('wind-operation-state'),safety=$('wind-safety-lock');
+  const operationStatus=$('wind-operation-state');
   const feedback=$('rotor-feedback'),response=$('rotor-response'),direction=$('rotor-direction'),torque=$('rotor-torque');
   const cameraButtons=['left','right','near','far'];
-  let engine=null,mode='poster',offlinePromise,objectUrl=null,tween=null;
-  let frame=0,lastTime=null,dirty=true,inView=!('IntersectionObserver' in window),notice='';
+  let engine=null,mode='poster',offlinePromise;
+  let frame=0,lastTime=null,dirty=true,inView=false,notice='';
+  // Preloading is not visibility. The first offscreen observation must keep this pending.
+  let autoWindPending=!document.hidden&&!motion.matches;
 
-  function locked(){return state.p>0||Boolean(tween&&tween.to>0)}
+  function canRun(){return mode==='webgl'&&Boolean(engine)&&!document.hidden&&!motion.matches&&inView}
+  function maybeStartWind(){
+    if(document.hidden||motion.matches)autoWindPending=false;
+    if(!autoWindPending||!canRun())return;
+    autoWindPending=false;state.speed=50;state.wind=true;notice='';updateWindUI();invalidate();
+  }
   function updateWindUI(){
-    const lock=locked(),available=mode==='webgl'&&Boolean(engine)&&!motion.matches;
+    const available=canRun();
     if(windToggle){
-      windToggle.disabled=!available||lock;
+      windToggle.disabled=!available;
       windToggle.setAttribute('aria-pressed',String(state.wind));
       windToggle.textContent=state.wind?'Wind On':'Wind Off';
     }
     if(windSpeed){
-      windSpeed.disabled=!available||lock;windSpeed.value=String(state.speed);
+      windSpeed.disabled=!available;windSpeed.value=String(state.speed);
       windSpeed.setAttribute('aria-valuetext',state.speed===0?'Still air':Math.abs(state.speed)+'% relative wind '+(state.speed>0?'right':'left'));
       windSpeed.style.setProperty('--wind-a',Math.min(50,(state.speed+100)/2)+'%');
       windSpeed.style.setProperty('--wind-b',Math.max(50,(state.speed+100)/2)+'%');
     }
     if(windSetting)windSetting.textContent=state.speed===0?'Still air':(state.speed>0?'Right':'Left')+' · '+(state.speed>0?'+':'−')+Math.abs(state.speed)+'% scale';
-    if(safety)safety.hidden=!lock;
     if(feedback)feedback.hidden=mode!=='webgl';
     updateMotionUI(engine?.motionState());
     if(operationStatus){
       let text='Wind is off. Turn it on to run the model.';
-      if(lock)text='Operation is locked while the model is separated.';
-      else if(mode==='static')text='3D wind requires WebGL. The real CAD preview remains available.';
+      if(mode==='static')text='3D wind requires WebGL. The real CAD preview remains available.';
       else if(mode!=='webgl')text='Wind will be available when the 3D model loads.';
       else if(motion.matches)text='Continuous motion is disabled by your reduced-motion setting.';
       else if(state.wind)text=state.speed===0?'Wind is on · still air.':'Wind is on · flowing '+(state.speed>0?'right':'left')+'.';
@@ -50,74 +53,53 @@
     put(direction,snapshot?.direction||'Stopped');
     put(torque,!snapshot||Math.abs(snapshot.torque)<.002?'Balanced':snapshot.torque>0?'Counterclockwise':'Clockwise');
   }
-  function updateAssemblyUI(){
-    const amount=state.p>0&&state.p<1?1:state.p<100?Math.min(99,Math.round(state.p)):100,p=state.p/100;
-    $('readout').textContent=String(amount).padStart(3,'0');
-    slider.value=String(amount);slider.style.setProperty('--p',state.p+'%');
-    slider.setAttribute('aria-valuetext',amount+'% exploded');
-    $('view-title').textContent=p===1?'Exploded view':p>0?'Partially exploded':'Assembled view';
-    $('view-en').textContent=p===1?'EXPLODED HEAD':'ROTOR HEAD';
-    $('assembled').setAttribute('aria-pressed',String(p===0));
-    $('exploded').setAttribute('aria-pressed',String(p===1));
-    $('p-head').style.opacity=1-p;$('p-head-end').style.opacity=p;
-    $('posters').setAttribute('aria-label','Rotor head close-up, '+amount+'% exploded');
-    $('gesture').textContent=mode==='static'?'Use the slider to compare assembly views.':'Drag to view. Assemble fully to enable wind.';
-    updateWindUI();
-  }
   function schedule(){if(!frame&&!document.hidden)frame=requestAnimationFrame(tick)}
   function invalidate(){dirty=true;schedule()}
   function hardStop(message,restPose=false){
-    state.wind=false;notice=message||'';engine?.stop(restPose);updateWindUI();invalidate();
+    autoWindPending=false;state.wind=false;notice=message||'';engine?.stop(restPose);updateWindUI();invalidate();
   }
   function tick(now){
     frame=0;
     if(document.hidden){lastTime=null;return}
     const dt=lastTime===null?0:clamp((now-lastTime)/1000,0,.25);lastTime=now;
-    if(tween){
-      const t=clamp((now-tween.start)/680,0,1);
-      state.p=tween.from+(tween.to-tween.from)*smooth(t);
-      if(t===1){state.p=tween.to;tween=null}
-      engine?.assembly();updateAssemblyUI();dirty=true;
-    }
     const moving=engine?engine.step(dt):false;
     if(engine&&(dirty||moving)){engine.draw();dirty=false}
-    if(tween||moving)schedule();else lastTime=null;
+    if(moving)schedule();else lastTime=null;
   }
-  function manual(amount){
-    tween=null;state.p=clamp(Number(amount)||0,0,100);
-    if(state.p>0)hardStop('',true);
-    engine?.assembly();updateAssemblyUI();invalidate();
-  }
-  function moveTo(amount){
-    tween=null;
-    if(amount>0)hardStop('',true);
-    if(motion.matches||Math.abs(amount-state.p)<=1){manual(amount);return}
-    tween={from:state.p,to:amount,start:performance.now()};updateWindUI();invalidate();
-  }
-  slider.addEventListener('input',()=>manual(slider.value));
-  $('assembled').onclick=()=>moveTo(0);$('exploded').onclick=()=>moveTo(100);
-  $('reset').onclick=()=>{hardStop('',true);state.zoom=1;engine?.homeAngle();manual(0)};
+  $('reset').onclick=()=>{hardStop('',true);state.zoom=1;engine?.homeAngle();invalidate()};
   windToggle?.addEventListener('click',()=>{
-    if(locked()||mode!=='webgl'||!engine||motion.matches)return;
+    autoWindPending=false;
+    if(!canRun())return;
     state.wind=!state.wind;notice='';updateWindUI();invalidate();
   });
   windSpeed?.addEventListener('input',()=>{
-    state.speed=clamp(Number(windSpeed.value)||0,-100,100);notice='';updateWindUI();invalidate();
+    autoWindPending=false;state.speed=clamp(Number(windSpeed.value)||0,-100,100);notice='';updateWindUI();invalidate();
   });
   document.addEventListener('visibilitychange',()=>{
-    if(document.hidden){state.wind=false;notice='Wind stopped while away. Turn it on to continue.';engine?.stop(false);cancelAnimationFrame(frame);frame=0;lastTime=null;tween=null;updateWindUI()}
-    else invalidate();
+    if(document.hidden){
+      hardStop('Wind stopped while away. Turn it on to continue.');cancelAnimationFrame(frame);frame=0;lastTime=null;
+    }else{updateWindUI();invalidate()}
   });
   window.addEventListener('pagehide',()=>hardStop('Wind stopped while away. Turn it on to continue.'));
   motion.addEventListener?.('change',()=>{
-    if(motion.matches){hardStop('');if(tween)manual(tween.to)}
+    if(motion.matches)hardStop('');
     updateWindUI();invalidate();
   });
+  function visibility(visible){
+    const wasVisible=inView;inView=visible;
+    if(wasVisible&&!inView)hardStop('Wind stopped outside the viewer. Turn it on to continue.');
+    else{updateWindUI();maybeStartWind()}
+  }
+  function checkVisibility(){
+    const rect=port.getBoundingClientRect();
+    visibility(rect.width>0&&rect.height>0&&rect.bottom>0&&rect.right>0&&rect.top<window.innerHeight&&rect.left<window.innerWidth);
+  }
   if('IntersectionObserver' in window){
     new IntersectionObserver(entries=>{
-      inView=entries.some(entry=>entry.isIntersecting);
-      if(!inView)hardStop('Wind stopped outside the viewer. Turn it on to continue.');
-    },{threshold:0}).observe(instrument);
+      for(const entry of entries)visibility(entry.isIntersecting&&entry.intersectionRatio>0);
+    },{threshold:.01}).observe(port);
+  }else{
+    checkVisibility();window.addEventListener('scroll',checkVisibility,{passive:true});window.addEventListener('resize',checkVisibility);
   }
   function setMode(next,message){
     mode=next;port.dataset.renderer=next;instrument.dataset.renderer=next;
@@ -126,7 +108,7 @@
     canvas.tabIndex=live?0:-1;canvas.setAttribute('aria-hidden',String(!live));
     $('posters').setAttribute('aria-hidden',String(live));
     if(!live)state.wind=false;
-    updateAssemblyUI();
+    updateWindUI();
   }
   function from64(s){const b=atob(s),v=new Uint8Array(b.length);for(let i=0;i<b.length;i++)v[i]=b.charCodeAt(i);return v.buffer}
   function offline(){
@@ -142,29 +124,29 @@
     if(location.protocol==='file:'||window.__MAGSPIN_HEAD)return offline();
     try{const r=await fetch('./assets/model/magspin-head.glb');if(!r.ok)throw Error(String(r.status));return await r.arrayBuffer()}catch{return offline()}
   }
-  if(window.__MAGSPIN_HEAD)$('download-model').addEventListener('click',()=>{
-    if(!objectUrl)objectUrl=URL.createObjectURL(new Blob([from64(window.__MAGSPIN_HEAD)],{type:'model/gltf-binary'}));
-    $('download-model').href=objectUrl;
-  });
 
   async function start(){
     const T=window.MagnusThree;if(!T||!window.MagSpinAirflow||!window.MagSpinDynamics)throw Error('3D engine unavailable');
     const renderer=new T.WebGLRenderer({canvas,alpha:true,antialias:true,powerPreference:'high-performance'});
     renderer.setClearColor(0,0);renderer.outputColorSpace=T.SRGBColorSpace;
-    renderer.toneMapping=T.ACESFilmicToneMapping;renderer.toneMappingExposure=1.04;
+    renderer.toneMapping=T.ACESFilmicToneMapping;renderer.toneMappingExposure=.98;
+    renderer.shadowMap.enabled=true;
+    renderer.shadowMap.type=1; // Three.js PCF filtering; radius softens the single key-light shadow map.
+    renderer.shadowMap.autoUpdate=false;
     const scene=new T.Scene(),camera=new T.PerspectiveCamera(32,1,.02,80);
-    const pmrem=new T.PMREMGenerator(renderer),room=new T.RoomEnvironment(),env=pmrem.fromScene(room,.035);
-    scene.environment=env.texture;scene.environmentIntensity=.66;room.dispose();pmrem.dispose();
-    scene.add(new T.HemisphereLight(0xf2fff8,0x354a3e,.52));
-    function light(color,power,pos){const l=new T.DirectionalLight(color,power);l.position.set(...pos);scene.add(l)}
-    light(0xf3fbff,2.15,[3,5,3]);light(0xa4ddd8,1.65,[-3,3,-2]);light(0xffe8ce,.55,[-2,1,2]);light(0xd9f5e8,.7,[1,4,-4]);
+    const pmrem=new T.PMREMGenerator(renderer),room=new T.RoomEnvironment(),env=pmrem.fromScene(room,.055);
+    scene.environment=env.texture;scene.environmentIntensity=.38;room.dispose();pmrem.dispose();
+    scene.add(new T.HemisphereLight(0xf5faf7,0x46534c,.32));
+    function light(color,power){const l=new T.DirectionalLight(color,power);scene.add(l,l.target);return l}
+    const key=light(0xfff5e9,3.1),fill=light(0xe4eff5,.6),rim=light(0xeaf8f2,1.1);
+    key.castShadow=true;key.shadow.intensity=.58;key.shadow.radius=2.6;
     const orbit=new T.OrbitControls(camera,canvas);
     orbit.enableZoom=false;orbit.enablePan=false;orbit.enableDamping=false;
     orbit.rotateSpeed=.72;orbit.minPolarAngle=.08;orbit.maxPolarAngle=Math.PI*.92;
     canvas.style.touchAction='pan-y pinch-zoom';
     let dead=false;
     canvas.addEventListener('webglcontextlost',event=>{
-      event.preventDefault();dead=true;hardStop('');engine=null;tween=null;
+      event.preventDefault();dead=true;hardStop('');engine=null;
       cancelAnimationFrame(frame);frame=0;lastTime=null;setMode('static','Static preview · 3D unavailable');
     });
     const bytes=await meshBytes(),gltf=await new Promise((ok,bad)=>new T.GLTFLoader().parse(bytes,'',ok,bad));
@@ -174,7 +156,8 @@
     gltf.scene.traverse(node=>{
       if(!node.isMesh||!Array.isArray(node.userData.explode))return;
       const box=new T.Box3().setFromObject(node);if(box.isEmpty())return;
-      parts.push({node,box,d:new T.Vector3(...node.userData.explode),kind:node.userData.kind,carried:false});
+      node.castShadow=true;node.receiveShadow=true;
+      parts.push({node,box,kind:node.userData.kind,carried:false});
     });
     const byName=new Map(parts.map(part=>[part.node.name,part]));
     const shaft=byName.get('carrier-07-central-shaft');
@@ -188,7 +171,7 @@
       pivot.name='illustrative-cylinder-'+part.node.userData.rotorAssembly;
       pivot.position.set(center.x-main.position.x,0,center.z-main.position.z);main.add(pivot);pivot.updateMatrixWorld(true);
       // Surface witness marks make an otherwise symmetric cylinder's own rotation visible.
-      // They follow its CAD coordinates, including when separated; no mesh is added.
+      // They follow its CAD coordinates; no mesh is added.
       const material=part.node.material.clone();
       material.onBeforeCompile=shader=>{
         shader.uniforms.cylinderCenter={value:new T.Vector3(center.x,0,center.z)};
@@ -221,7 +204,6 @@
       }
       if(spin){spin.pivot.attach(node);part.carried=true}
       else if(part.kind==='carrier'||assembly>0||mainDrive.has(node.name)){main.attach(node);part.carried=true}
-      part.base=node.position.clone();part.baseRotation=node.quaternion.clone();
     }
     // The flat CAD export supplies geometry and axes, not a calibrated transmission model.
     // Main-bearing/mount and the offset central drive stay fixed. Carried motors orbit,
@@ -232,33 +214,50 @@
     for(const part of parts)for(const x of [part.box.min.x,part.box.max.x])for(const z of [part.box.min.z,part.box.max.z])radius=Math.max(radius,Math.hypot(x-shaftCenter.x,z-shaftCenter.z));
     const original=new T.Vector3(.857,.469,.214).normalize(),up=new T.Vector3(0,1,0);
     const windAxis=new T.Vector3().crossVectors(up,original).normalize();
-    const wind=window.MagSpinAirflow.create(T,scene,{center:headCenter,axis:windAxis,radius,height:headSize.y,count:96});
+    const lightScale=headSize.length();
+    key.position.copy(headCenter).addScaledVector(original,lightScale*2.1).addScaledVector(windAxis,-lightScale*2.4).addScaledVector(up,lightScale*3.4);
+    fill.position.copy(headCenter).addScaledVector(original,lightScale*.8).addScaledVector(windAxis,lightScale*3).addScaledVector(up,lightScale*1.2);
+    rim.position.copy(headCenter).addScaledVector(original,-lightScale*2.4).addScaledVector(windAxis,lightScale*.9).addScaledVector(up,lightScale*2.4);
+    [key,fill,rim].forEach(l=>l.target.position.copy(headCenter));
+    const shadowSize=Math.min(renderer.capabilities.maxTextureSize,matchMedia('(max-width: 760px)').matches?1024:2048);
+    key.shadow.mapSize.set(shadowSize,shadowSize);key.shadow.bias=-.00012;key.shadow.normalBias=lightScale*.00055;
+    const shadowCamera=key.shadow.camera,shadowBounds=new T.Box3(),shadowPoint=new T.Vector3();
+    function fitShadow(bounds){
+      shadowBounds.copy(bounds);
+      shadowBounds.min.x=shaftCenter.x-radius;shadowBounds.max.x=shaftCenter.x+radius;shadowBounds.min.z=shaftCenter.z-radius;shadowBounds.max.z=shaftCenter.z+radius;
+      shadowCamera.position.copy(key.position);shadowCamera.lookAt(headCenter);shadowCamera.updateMatrixWorld(true);
+      let left=Infinity,right=-Infinity,bottom=Infinity,top=-Infinity,near=Infinity,far=-Infinity;
+      for(const x of [shadowBounds.min.x,shadowBounds.max.x])for(const y of [shadowBounds.min.y,shadowBounds.max.y])for(const z of [shadowBounds.min.z,shadowBounds.max.z]){
+        shadowPoint.set(x,y,z).applyMatrix4(shadowCamera.matrixWorldInverse);
+        left=Math.min(left,shadowPoint.x);right=Math.max(right,shadowPoint.x);bottom=Math.min(bottom,shadowPoint.y);top=Math.max(top,shadowPoint.y);
+        near=Math.min(near,-shadowPoint.z);far=Math.max(far,-shadowPoint.z);
+      }
+      const pad=lightScale*.045;
+      shadowCamera.left=left-pad;shadowCamera.right=right+pad;shadowCamera.bottom=bottom-pad;shadowCamera.top=top+pad;
+      shadowCamera.near=Math.max(.01,near-pad);shadowCamera.far=far+pad;shadowCamera.updateProjectionMatrix();
+      renderer.shadowMap.needsUpdate=true;
+    }
+    const wind=window.MagSpinAirflow.create(T,scene,{center:headCenter,axis:windAxis,radius,height:headSize.y,count:60});
     const dynamics=window.MagSpinDynamics.create({axis:windAxis,cylinders:spins.map(item=>({x:item.center.x-shaftCenter.x,z:item.center.z-shaftCenter.z}))});
-    const dir=original.clone(),right=new T.Vector3(),vertical=new T.Vector3(),v=new T.Vector3(),center=new T.Vector3(),off=new T.Vector3(),delta=new T.Vector3();
-    const shifts={frame:0,carrier:.11,rotor:.23,drive:.33};
+    fitShadow(all);
+    const dir=original.clone(),right=new T.Vector3(),vertical=new T.Vector3(),v=new T.Vector3(),center=new T.Vector3(shaftCenter.x,headCenter.y,shaftCenter.z),delta=new T.Vector3();
     let width=0,height=0,resetDirection=true,simulationActive=false;
     function pose(){
+      const changed=main.rotation.y!==dynamics.state.phase||spins.some((item,index)=>item.pivot.rotation.y!==dynamics.state.cylinders[index].phase);
       main.rotation.y=dynamics.state.phase;
       spins.forEach((item,index)=>item.pivot.rotation.y=dynamics.state.cylinders[index].phase);
+      if(changed)renderer.shadowMap.needsUpdate=true;
     }
-    function rest(){dynamics.reset();pose();updateMotionUI(dynamics.state)}
     function fit(){
       if(dead)return;
       const w=port.clientWidth,h=port.clientHeight;if(!w||!h)return;
       if(w!==width||h!==height){width=w;height=h;renderer.setPixelRatio(Math.min(window.devicePixelRatio||1,1.8));renderer.setSize(w,h,false);camera.aspect=w/h;camera.updateProjectionMatrix()}
       if(resetDirection){dir.copy(original);resetDirection=false}else dir.copy(camera.position).sub(orbit.target).normalize();
       right.crossVectors(up,dir).normalize();vertical.crossVectors(dir,right).normalize();
-      const bounds=new T.Box3();
-      for(const part of parts){
-        const q=smooth(clamp((state.p/100-(shifts[part.kind]||0))/.66,0,1));
-        const b=part.currentBox||(part.currentBox=new T.Box3());b.copy(part.box).translate(off.copy(part.d).multiplyScalar(q));bounds.union(b);
-      }
-      bounds.getCenter(center);
-      if(state.p===0){center.x=shaftCenter.x;center.z=shaftCenter.z}
       const slope=Math.tan(camera.fov*Math.PI/360),horizontal=slope*camera.aspect;
       let distance=.15;
       for(const part of parts){
-        const b=part.currentBox,steps=state.p===0&&part.carried?24:1;
+        const b=part.box,steps=part.carried?24:1;
         for(let step=0;step<steps;step++){
           const angle=step/steps*Math.PI*2,c=Math.cos(angle),s=Math.sin(angle);
           for(const x of [b.min.x,b.max.x])for(const y of [b.min.y,b.max.y])for(const z of [b.min.z,b.max.z]){
@@ -270,30 +269,23 @@
       }
       orbit.target.copy(center);camera.position.copy(center).addScaledVector(dir,distance/state.zoom);orbit.update();
     }
-    function assembly(){
-      if(state.p>0||locked())rest();
-      for(const part of parts){
-        const q=smooth(clamp((state.p/100-(shifts[part.kind]||0))/.66,0,1));
-        part.node.position.copy(part.base).addScaledVector(part.d,q);part.node.quaternion.copy(part.baseRotation);
-      }
-      fit();
-    }
     function stop(reset){
       dynamics.stop(reset);simulationActive=false;wind.clear();pose();updateMotionUI(dynamics.state);
     }
     function step(dt){
       if(dead)return false;
-      if(locked()||motion.matches||!inView){stop(locked());return false}
+      if(document.hidden||motion.matches||!inView){stop(false);return false}
       const wasMoving=simulationActive;
       simulationActive=dynamics.advance(dt,state.wind,state.speed/100);
       pose();
-      if(state.wind&&Math.abs(dynamics.state.wind)>.00001)wind.update(dt,dynamics.state.wind,camera);else wind.clear();
+      const visibleWind=state.wind?state.speed/100:0;
+      if(visibleWind)wind.update(dt,visibleWind,camera);else wind.clear();
       updateMotionUI(dynamics.state);
       if(simulationActive||wasMoving)dirty=true;
       return simulationActive;
     }
     orbit.addEventListener('change',invalidate);
-    const api={assembly,step,stop,motionState(){return dynamics.state},draw(){if(!dead)renderer.render(scene,camera)},homeAngle(){resetDirection=true},
+    const api={step,stop,motionState(){return dynamics.state},draw(){if(!dead)renderer.render(scene,camera)},homeAngle(){resetDirection=true;fit();invalidate()},
       turn(sign){delta.copy(camera.position).sub(orbit.target).applyAxisAngle(up,sign*Math.PI/9);camera.position.copy(orbit.target).add(delta);orbit.update();fit();invalidate()},
       zoom(factor){state.zoom=clamp(state.zoom*factor,.65,2.35);fit();invalidate()}};
     engine=api;cameraButtons.forEach(key=>$(key).disabled=false);
@@ -304,13 +296,13 @@
       event.preventDefault();
     };
     if(window.ResizeObserver)new ResizeObserver(()=>{fit();invalidate()}).observe(port);else window.addEventListener('resize',()=>{fit();invalidate()});
-    assembly();setMode('webgl','Live 3D · '+parts.length+' parts');invalidate();
+    fit();setMode('webgl','Live 3D · '+parts.length+' parts');maybeStartWind();invalidate();
   }
-  updateAssemblyUI();
+  updateWindUI();
   let launched=false,observer;
   function launch(){
     if(launched)return;launched=true;observer?.disconnect();$('render-status').textContent='Loading model…';
-    start().catch(()=>{engine?.stop(true);engine=null;state.wind=false;setMode('static','Static preview · CAD render')});
+    start().catch(()=>{hardStop('',true);engine=null;setMode('static','Static preview · CAD render')});
   }
   if('IntersectionObserver' in window){
     observer=new IntersectionObserver(entries=>{if(entries.some(entry=>entry.isIntersecting))launch()},{rootMargin:'480px 0px'});
